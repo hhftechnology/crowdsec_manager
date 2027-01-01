@@ -21,7 +21,7 @@ import (
 // running CrowdSec for its version: a tag that does not exist fails.
 func TestCrowdSecBansAndUnbans(t *testing.T) {
 	for _, image := range []struct{ version, digest string }{
-		{"v1.8.3", "sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42"},
+		{"v1.8.999", "sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42"},
 		{"v1.7.8", "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde"},
 	} {
 		t.Run(image.version, func(t *testing.T) {
