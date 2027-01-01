@@ -32,6 +32,10 @@ const (
 	// stopTimeout is for workers that do not stop. Usually they have by the time the web server has.
 	stopTimeout = 5 * time.Second
 
+	// everythingAfter is how long changes alone are trusted. When CrowdSec can't read its database, its
+	// list ends early but looks complete, and then nobody would ever send us the missing bans.
+	everythingAfter = 24 * time.Hour
+
 	// The oldest CrowdSec that we try each release with is 1.7.
 	oldestMajor, oldestMinor = 1, 7
 )
@@ -92,6 +96,7 @@ type connection struct {
 	client  *http.Client
 	log     *slog.Logger
 	stream  *crowdsec.Stream // nil until there is a key
+	since   time.Time        // when stream was new and asked for everything
 }
 
 // pull makes a key the first time. When that fails the worker waits and tries again, as after any
@@ -103,6 +108,9 @@ func (c *connection) pull(ctx context.Context, s crowdsec.Sink) error {
 			return err
 		}
 	}
+	if time.Since(c.since) >= everythingAfter {
+		c.follow(c.stream.Key)
+	}
 	return c.stream.Pull(ctx, s)
 }
 
@@ -113,7 +121,7 @@ func (c *connection) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.stream = &crowdsec.Stream{Base: c.address, Key: key, Client: c.client}
+	c.follow(key)
 	// The version only matters to people, so nothing waits for it.
 	switch version, err := c.cscli.Version(ctx); {
 	case err != nil:
@@ -124,6 +132,12 @@ func (c *connection) connect(ctx context.Context) error {
 		c.log.Info("found CrowdSec", "version", version)
 	}
 	return nil
+}
+
+// follow starts a stream that asks for everything first.
+func (c *connection) follow(key string) {
+	c.stream = &crowdsec.Stream{Base: c.address, Key: key, Client: c.client}
+	c.since = time.Now()
 }
 
 // tooOld reads a version such as 1.8.3.

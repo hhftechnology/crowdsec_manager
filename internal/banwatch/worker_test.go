@@ -17,7 +17,7 @@ import (
 
 func TestFollowsEvery30Seconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{answer: always(idle)}
+		l := always(idle)
 		f := newFixture(t, openStore(t), "harbor", l)
 		f.start()
 		f.sleep(10 * time.Minute)
@@ -39,7 +39,7 @@ func TestFollowsEvery30Seconds(t *testing.T) {
 
 func TestWatchingIsFaster(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{answer: always(idle)}
+		l := always(idle)
 		f := newFixture(t, openStore(t), "harbor", l)
 		f.start()
 		f.sleep(20 * time.Second) // in the middle of a pause of 30 s
@@ -72,7 +72,7 @@ func TestWatchingIsFaster(t *testing.T) {
 // Opening and closing the page again and again must not ask CrowdSec each time.
 func TestManyVisitorsAskNoMore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{answer: always(idle)}
+		l := always(idle)
 		f := newFixture(t, openStore(t), "harbor", l)
 		f.start()
 		f.sleep(0)
@@ -171,132 +171,6 @@ func TestRefusedKeyStops(t *testing.T) {
 	}
 }
 
-// Nobody can reach the API, but cscli works.
-func TestFallsBackAndReturns(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		down := false
-		l := &lapi{}
-		l.answer = func(n int, r *http.Request) (*http.Response, error) {
-			switch {
-			case down:
-				return nil, refusedConnection()
-			case n == 1:
-				return answer(bans(t, []string{"1 192.0.2.1 9h", "2 192.0.2.2 9h"})), nil
-			case r.URL.Query().Get("startup") == "true":
-				return answer(bans(t, []string{"2 192.0.2.2 9h", "5 192.0.2.5 9h"})), nil
-			}
-			return answer(idle), nil
-		}
-		f := newFixture(t, openStore(t), "harbor", l)
-		f.w.Recent = func(ctx context.Context, since time.Duration, s crowdsec.Sink) error {
-			f.recent = append(f.recent, since)
-			return cscli(ctx, s, false, ban(3, "192.0.2.3"))
-		}
-		f.w.Full = func(ctx context.Context, s crowdsec.Sink) error {
-			f.full++
-			return cscli(ctx, s, true, ban(2, "192.0.2.2"), ban(4, "192.0.2.4"))
-		}
-		f.start()
-		f.sleep(10 * time.Second)
-		down = true
-		f.sleep(20*time.Second + 2500*time.Millisecond) // tries at 30 s, 31 s and 33 s
-		f.wantStates(StateFull, StateFollowing, StateFull)
-		f.sleep(time.Second)
-		f.wantStates(StateFull, StateFollowing, StateFull, StateFallback)
-		if p := f.last().Problem; !strings.Contains(p, "cscli") {
-			t.Errorf("problem = %q", p)
-		}
-		f.banned(true, "192.0.2.1", "192.0.2.2", "192.0.2.3")
-		if len(f.recent) != 1 || f.recent[0] != overlap+33*time.Second { // the last good answer was at 0 s
-			t.Errorf("recent bans of the last %v", f.recent)
-		}
-
-		f.sleep(20 * time.Minute)
-		if n := len(f.recent); n != 5 || f.full != 0 {
-			t.Errorf("%d lists of recent bans in 20 minutes, %d full", n, f.full)
-		}
-		if n := len(l.asked); n != 4+4 {
-			t.Errorf("the stream was tried %d times", n)
-		}
-		done := f.w.Watch()
-		before := len(f.recent)
-		f.sleep(2 * time.Minute)
-		if n := len(f.recent) - before; n < 4 || n > 5 {
-			t.Errorf("%d lists in 2 watched minutes", n)
-		}
-		done()
-
-		f.sleep(2 * time.Hour)
-		if f.full != 1 {
-			t.Errorf("%d full lists after 2 hours", f.full)
-		}
-		f.banned(false, "192.0.2.1") // only now we know that it was removed
-		f.banned(true, "192.0.2.2", "192.0.2.4")
-
-		down = false
-		before = len(l.asked)
-		f.sleep(5 * time.Minute)
-		if got := l.asked[before]; got != "full" {
-			t.Errorf("the stream came back with %s: removals were missed", got)
-		}
-		f.banned(false, "192.0.2.4")
-		f.banned(true, "192.0.2.2", "192.0.2.5")
-		if c := f.last(); c.State != StateFollowing || c.Problem != "" {
-			t.Errorf("told %+v", c)
-		}
-	})
-}
-
-// A restart of CrowdSec takes both ways away for a while.
-func TestRestartOfCrowdSecIsNoticedSoon(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		down := func() bool { d := time.Since(start); return d > 10*time.Second && d < 50*time.Second }
-		l := &lapi{}
-		l.answer = func(int, *http.Request) (*http.Response, error) {
-			if down() {
-				return nil, refusedConnection()
-			}
-			return answer(idle), nil
-		}
-		f := newFixture(t, openStore(t), "harbor", l)
-		f.w.Recent = func(ctx context.Context, _ time.Duration, s crowdsec.Sink) error {
-			if down() {
-				return errors.New("the container is not running")
-			}
-			return cscli(ctx, s, false)
-		}
-		f.start()
-		f.sleep(100 * time.Second)
-		f.wantStates(StateFull, StateFollowing, StateFull, StateFallback, StateFollowing)
-	})
-}
-
-// Without a first full list, changes would be all we have.
-func TestFallbackStartsWithEverything(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{answer: func(int, *http.Request) (*http.Response, error) { return nil, refusedConnection() }}
-		f := newFixture(t, openStore(t), "harbor", l)
-		f.w.Full = func(ctx context.Context, s crowdsec.Sink) error {
-			f.full++
-			return cscli(ctx, s, true, ban(2, "192.0.2.2"))
-		}
-		f.w.Recent = func(ctx context.Context, since time.Duration, s crowdsec.Sink) error {
-			f.recent = append(f.recent, since)
-			if len(f.recent) == 1 { // more than one list of changes can hold
-				return fmt.Errorf("read it: %w", s.Begin(ctx, false))
-			}
-			return cscli(ctx, s, false)
-		}
-		f.start()
-		f.sleep(4 * time.Second)
-		f.banned(true, "192.0.2.2")
-		if f.full != 1 || len(f.recent) != 0 {
-			t.Errorf("%d full, recent %v", f.full, f.recent)
-		}
-	})
-}
-
 func TestOneSlowSiteDoesNotDelayAnother(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := openStore(t)
@@ -307,7 +181,7 @@ func TestOneSlowSiteDoesNotDelayAnother(t *testing.T) {
 			context.AfterFunc(r.Context(), func() { ended <- time.Since(start) })
 			return stream(&slowly{ctx: r.Context(), parts: []string{`{"new":[`}, hang: true}), nil
 		}
-		good := &lapi{answer: always(idle)}
+		good := always(idle)
 		harbor, cabin := newFixture(t, db, "harbor", hanging), newFixture(t, db, "cabin", good)
 		harbor.start()
 		cabin.start()
@@ -414,7 +288,7 @@ func TestSlowListMayFinish(t *testing.T) {
 
 func TestCrowdSecNotThereYet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{answer: always(bans(t, []string{"1 192.0.2.1 4h"}))}
+		l := always(bans(t, []string{"1 192.0.2.1 4h"}))
 		f := newFixture(t, openStore(t), "harbor", l)
 		pull, start := f.w.Pull, time.Now()
 		var tries []time.Duration

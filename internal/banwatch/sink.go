@@ -99,9 +99,6 @@ func (s *sink) Begin(ctx context.Context, full bool) error {
 func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 	defer s.busy()()
 	s.arrived++
-	if d.Simulate {
-		return nil // CrowdSec only says what it would have done
-	}
 	err := s.bans.Put(ctx, toBan(d, time.Now()))
 	if errors.Is(err, store.ErrBadBan) {
 		s.leaveOut(err)

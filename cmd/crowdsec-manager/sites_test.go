@@ -299,6 +299,36 @@ func TestConnectionMakesOneKey(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+func TestEverythingOnceADay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		full := 0
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
+			if r.URL.Query().Get("startup") == "true" {
+				full++
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"new":[],"deleted":[]}`))}
+		})}
+		exec := execFunc(func(argv []string, stdout io.Writer) error {
+			_, err := io.WriteString(stdout, fakeCscli(argv, "v1.8.3"))
+			return err
+		})
+		c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: &url.URL{Scheme: "http", Host: "crowdsec:8080"}, client: client, log: slog.New(slog.DiscardHandler)}
+		for range 49 { // at 0, 1 ... 48 hours
+			if err := c.pull(t.Context(), nobody{}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Hour)
+		}
+		if full != 3 {
+			t.Errorf("asked for everything %d times in 2 days, want 3", full)
+		}
+	})
+}
+
 func TestTooOld(t *testing.T) {
 	for version, want := range map[string]bool{
 		"1.8.3": false, "1.7.0": false, "1.10.1": false, "2.0.0": false, "1.6.11": true, "0.9.0": true, "1": true, "x.y.z": true,

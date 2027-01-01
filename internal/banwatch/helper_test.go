@@ -58,8 +58,8 @@ func pass(gate *sync.Mutex) {
 const theKey = "s3cret-key-of-the-stream"
 
 // always gives the same answer each time.
-func always(body string) func(int, *http.Request) (*http.Response, error) {
-	return func(int, *http.Request) (*http.Response, error) { return answer(body), nil }
+func always(body string) *lapi {
+	return &lapi{answer: func(int, *http.Request) (*http.Response, error) { return answer(body), nil }}
 }
 
 func answer(body string) *http.Response { return stream(strings.NewReader(body)) }
