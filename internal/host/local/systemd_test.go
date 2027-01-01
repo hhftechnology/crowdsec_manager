@@ -101,6 +101,15 @@ func TestServiceActions(t *testing.T) {
 	}
 }
 
+func TestUnitNames(t *testing.T) {
+	fake(t, "systemctl", show("loaded", "inactive", ""))
+	for _, unit := range []string{"crowdsec", "php8.2-fpm.service", "site@one.service", `a\x2db:c_d.service`} {
+		if _, err := newHost(t).Service(t.Context(), unit, host.ActionStatus); err != nil {
+			t.Errorf("unit %q: %v", unit, err)
+		}
+	}
+}
+
 func TestServiceActionFails(t *testing.T) {
 	fake(t, "systemctl", `case "$*" in *restart*) echo 'Job failed' >&2; exit 3;; esac; `+show("loaded", "active", "Fri 2027-01-01 09:30:05 UTC"))
 	_, err := newHost(t).Service(t.Context(), "crowdsec.service", host.ActionRestart)
@@ -125,7 +134,7 @@ func TestBadUnitOrActionRunsNothing(t *testing.T) {
 	systemctl, journalctl := fake(t, "systemctl", ""), fake(t, "journalctl", "")
 	h := newHost(t)
 	// systemctl and journalctl read * ? [ as patterns, so "*" would restart everything.
-	for _, unit := range []string{"", "-h", "--all", "*", "crowd?ec", "[a-z]", "a b", "a\nb", "a/b", strings.Repeat("a", 256)} {
+	for _, unit := range []string{"", "-h", "--all", "*", "crowd?ec", "[a-z]", "a b", "a\nb", "a/b", ".service", "poweroff.target", "crowdsec.timer", "php8.2-fpm", strings.Repeat("a", 256)} {
 		if _, err := h.Service(t.Context(), unit, host.ActionRestart); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("service %q: err = %v, want ErrNotAllowed", unit, err)
 		}

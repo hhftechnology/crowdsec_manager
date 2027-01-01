@@ -70,22 +70,26 @@ func show(ctx context.Context, unit string) (host.Status, error) {
 // is missing on older systems.
 func systemctl(ctx context.Context, args ...string) (string, error) {
 	cmd := command(ctx, append([]string{"systemctl"}, args...)...)
-	cmd.Env = append(os.Environ(), "TZ=UTC", "LC_ALL=C")
+	cmd.Env = append(cmd.Env, "TZ=UTC", "LC_ALL=C")
 	var out bytes.Buffer
 	err := run(ctx, cmd, nil, &out, nil)
 	return out.String(), err
 }
 
-// checkUnit accepts what systemd allows in a name. Anything else could be an option, or a pattern:
-// "systemctl restart *" restarts everything.
+// checkUnit accepts the characters systemd allows, because anything else could be an option or a
+// pattern: "systemctl restart *" restarts everything. Of the types it accepts only services:
+// restarting poweroff.target turns the machine off.
 func checkUnit(unit string) error {
-	if ok, err := regexp.MatchString(`^[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]{0,254}$`, unit); err != nil || !ok {
+	name, service := strings.CutSuffix(unit, ".service")
+	ok, err := regexp.MatchString(`^[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]*$`, name)
+	if err != nil || !ok || len(unit) > 255 || (!service && strings.Contains(name, ".")) {
 		return fmt.Errorf("unit name %q: %w", unit, host.ErrNotAllowed)
 	}
 	return nil
 }
 
-// Logs streams what the unit wrote to the journal, without times or names in front. A zero since
+// Logs streams what the unit wrote to the journal and what systemd wrote about it, such as "Started",
+// without times or names in front. A zero since
 // means from the start. systemd keeps no list of past units, so an unknown one just has no lines.
 func (h *Host) Logs(ctx context.Context, unit string, since time.Time, follow bool) (io.ReadCloser, error) {
 	if err := checkUnit(unit); err != nil {
@@ -125,7 +129,7 @@ type logs struct {
 }
 
 func (l *logs) ended(ctx context.Context, cmd *exec.Cmd) error {
-	err := failure(ctx, cmd.Wait(), &l.stderr)
+	err := failure(ctx, wait(ctx, cmd), &l.stderr)
 	l.cancel()
 	return err
 }
