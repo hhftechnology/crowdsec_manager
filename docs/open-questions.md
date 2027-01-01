@@ -7,7 +7,7 @@
 | 3 | Delete the branch `claude/epic-ptolemy-1zpffp` in the public product repository? It holds an early copy of the design | Yes, now that this repository exists | Any time |
 | 4 | ~~Are the contributors of issue #139 invited to send their fixes?~~ | **Not needed:** v2 gets no fixes. Their findings become tests for v3, with credit in the release notes | |
 | 5 | ~~Is there a v2.5?~~ | **Answered:** no, only v3 | Done |
-| 6 | Which machine or service runs the nightly container tests? | GitHub's own runners first | Phase 0 |
+| 6 | Which machine or service runs the nightly container tests? | GitHub's own runners. Until v3 is on `main`, the nightly file lives in the private handover repository and uses its Actions minutes. The owner can change this | Phase 0 |
 | 7 | May the manager check for updates on the internet? | Yes, once a day, can be turned off. The menu shows "Update ready" from this | Phase 2 |
 | 8 | May investigations be off until an admin turns them on? | Yes, because other services see each address you look up | Phase 2 |
 | 10 | ~~Which decision service do we suggest?~~ | Answered: all four are offered, each with a caution notice | Done |

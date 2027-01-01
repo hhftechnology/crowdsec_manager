@@ -7,6 +7,8 @@ description: Prepare a release and the report the owner reads. Use before every 
 
 Fill this in from real runs. A missing line counts as red.
 
+"Nightly run" is the workflow `nightly.yml` in the private repository `hhftechnology/crowdsec-manager-v3-handover`, until `v3` is on `main`. Start it by hand with `ref` set to the release commit; last night's run may be of an older one.
+
 | Check | Command or place |
 |---|---|
 | All checks | `make -f checks.mk check` on the release commit |

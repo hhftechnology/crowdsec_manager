@@ -15,7 +15,7 @@ Reasons for the big choices: [decision records](adr/). Numbers: [measurements](m
 - CrowdSec is reached with a **mix**: one quiet local stream tells us which bans changed, and `cscli` does everything else. The stream uses the private address, never the public proxy, so the manager can't be banned for it.
 - One UI shows **all sites together** or one at a time. A site is one CrowdSec with none, one or several proxies.
 - The home page shows **what needs you beside a live globe**. Maps may differ from YADS, which has none.
-- This handover lives in its own private repository. Nothing more goes into the public product repository until the owner says so.
+- This handover lives in its own private repository. Since 1 January 2027, work for v3 goes into the public product repository on branches ([open questions](open-questions.md), row 14).
 - Any old code, package or database may be replaced for speed and low memory with huge logs and IP lists.
 - Users can run all of CrowdSec from this UI and need no other CrowdSec web UI.
 
@@ -358,12 +358,12 @@ A test is never skipped or weakened to get a pass. Known bugs get failing tests 
 
 ## 8. Automation
 
-- Flow: short branch → pull request into `v3` → all checks pass and an independent agent review → automatic merge → test image from `v3`.
-- **Release:** automation prepares the version, changelog and full test report and opens `dev` → `main`. **The owner approves.** Publishing, signing, SBOM, tags and notes then run on their own.
+- Flow: short branch → pull request into `v3` → all checks pass and an independent agent review → the owner merges (for now every pull request, 1 January 2027) → test image from `v3`.
+- **Release:** automation prepares the version, changelog and full test report and opens `v3` → `main`. **The owner approves.** Publishing, signing, SBOM, tags and notes then run on their own.
 - A failed post-publish check stops promotion to `latest` and alerts the owner; the previous digest stays current.
 - Changes to auth, the helper protocol, migrations, workflows or hooks also need the owner's approval before merging **(our call)**.
 - Tools run at pinned versions, actions pinned by commit, workflow permissions minimal.
-- Owner setup needed once: branch protection, auto-merge, and a protected `release` environment.
+- Owner setup needed once: branch protection and a protected `release` environment.
 
 ## 9. The coding team bundle
 
@@ -428,7 +428,7 @@ Each phase gets its own detailed plan and ends with a releasable product.
 
 Test builds (`v3-alpha`, `v3-beta`) are published from the branch `v3` throughout.
 
-**Contributor fixes (#139):** with v2 dropped, its bugs become tests for v3 instead. The plan before that: invite the contributor to open the pull requests as proposed, starting with the data race and fake Docker engine. Their commits and credit are kept. Only the bug fixes are in scope for phase 0. Per-service hosts and TLS wait for the Host port (phases 1 and 4), so we don't create settings we then replace; the contributor is told so **(our call)**. Nothing is posted until the owner agrees. If there's no answer within 7 days of asking, we write the fixes ourselves.
+**Contributor fixes (#139):** with v2 dropped, its bugs become tests for v3 instead. Credit is kept in the release notes.
 
 ## 11. Risks
 

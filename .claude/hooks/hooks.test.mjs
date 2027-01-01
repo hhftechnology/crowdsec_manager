@@ -45,6 +45,9 @@ test('git guard', () => {
   for (const c of ['git push origin main', 'git push origin HEAD:dev', 'git push origin v3', 'git push -f origin feat/x', 'git push --force-with-lease', 'git push origin +feat/x', 'make test && git push origin main', 'git commit --no-verify -m x', 'git commit -nm x', 'git -C . push origin release/3.0', 'gh pr merge 5 --squash', 'git push origin --all']) assert.equal(git(c), 2, c)
   for (const c of ['git push -u origin feat/x', 'git push', 'git commit -m "push to main -n"', 'git log --oneline main', 'echo main', 'git push origin feat/main-menu']) assert.equal(git(c), 0, c)
   assert.equal(git('git push', 'main'), 2, 'on main, a bare push goes to main')
+  const refused = run('guard-git', { tool_input: { command: 'git push origin main' } }).err
+  assert.match(refused, /into v3\b/)
+  assert.doesNotMatch(refused, /\bdev\b/)
 })
 
 test('the gate checks only what changed, and lets go after three tries', () => {

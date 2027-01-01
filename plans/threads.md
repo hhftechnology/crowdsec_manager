@@ -20,5 +20,6 @@ Threads 2, 3 and 4 touch different folders, so they run at the same time. Only `
 - Read `CLAUDE.md`, its plan and the documents the plan names. Nothing else decides.
 - One task, one branch `feat/<task>`, one pull request into `v3`. The failing test and the passing one are in its text.
 - A fresh reviewer reads each one. For the helper, `security-reviewer` too.
-- Nobody merges without the owner. Nobody touches `main`, `dev`, tags or releases.
+- Nobody merges without the owner. Nobody touches `main`, `dev`, tags or releases of the product.
+- Changes to the handover repository, such as a plan or `nightly.yml`, go by pull request into its own `main`. The owner merges those too.
 - If a plan is wrong, stop, say what you measured, and change the plan first.

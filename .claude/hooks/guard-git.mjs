@@ -11,7 +11,7 @@ for (const part of (event().tool_input?.command ?? '').split(/&&|\|\||[;|\n]/)) 
   if (at < 0) continue
   const args = w.slice(at + 1)
   if (/gh$/.test(w[at])) {
-    if (args[0] === 'pr' && args[1] === 'merge') block('Pull requests merge by themselves once the checks pass. Releases are merged by the owner.')
+    if (args[0] === 'pr' && args[1] === 'merge') block('Nobody merges without the owner. Report that the pull request is ready.')
     continue
   }
   while (args[0]?.startsWith('-')) args.splice(0, args[0] === '-C' || args[0] === '-c' ? 2 : 1)
@@ -22,5 +22,5 @@ for (const part of (event().tool_input?.command ?? '').split(/&&|\|\||[;|\n]/)) 
   const refs = rest.filter((a) => !a.startsWith('-')).slice(1)
   const targets = refs.length ? refs.map((r) => r.split(':').pop()) : [git('branch', '--show-current')]
   const named = targets.map((t) => (t === 'HEAD' ? git('branch', '--show-current') : t))
-  if (rest.includes('--all') || named.some((t) => shared.test(t))) block(`Do not push to ${named.find((t) => shared.test(t)) ?? 'every branch'}. Push your own branch and open a pull request into dev.`)
+  if (rest.includes('--all') || named.some((t) => shared.test(t))) block(`Do not push to ${named.find((t) => shared.test(t)) ?? 'every branch'}. Push your own branch and open a pull request into v3.`)
 }

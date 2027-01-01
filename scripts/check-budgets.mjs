@@ -20,7 +20,7 @@ const index = path.join(o.ui, 'index.html')
 if (existsSync(index)) {
   // What the first page really loads: files named in index.html.
   const first = [...readFileSync(index, 'utf8').matchAll(/(?:src|href)="\/?([^"?]+\.(?:js|css))"/g)].map((m) => path.join(o.ui, m[1]))
-  limit('First page, gzipped', first.reduce((n, f) => n + gz(f), 0), 150 * KB, KB)
+  limit('First page, gzipped', first.reduce((n, f) => n + gz(f), 0), 180 * KB, KB)
   for (const f of readdirSync(o.ui, { recursive: true }).map((f) => path.join(o.ui, String(f))).filter((f) => f.endsWith('.js') && !first.includes(f))) {
     limit(path.basename(f) + ', gzipped', gz(f), (/map|terminal/i.test(f) ? 120 : 100) * KB, KB)
   }

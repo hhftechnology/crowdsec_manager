@@ -164,7 +164,7 @@ type Problem string // "offline", "twice", "removed", "version"
 - [ ] **Steps 2 to 4:** fail, implement, pass, as service and in Docker. **Step 5:** commit `Helper: updates itself and goes back`.
 
 ### Task 8: try to break it
-**Files:** `test/containers/helper_test.go`, `nightly.yml`.
+**Files:** `test/containers/helper_test.go`, `nightly.yml` (in the handover repository, see [phase 0, task 3](phase-0-clean-start.md)).
 - [ ] Two machines (containers on separate networks), manager and helper, real CrowdSec. Between them a small TCP program of our own that delays, cuts, freezes and throttles.
 
 | Attack | Must hold |
