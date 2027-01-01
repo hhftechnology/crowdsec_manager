@@ -102,6 +102,7 @@ func (c *Client) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 // found is what Docker says about one container.
 type found struct {
 	ID, Name string
+	Mounts   []Mount
 	State    struct {
 		Running, Paused bool
 		StartedAt       time.Time

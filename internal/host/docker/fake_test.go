@@ -36,6 +36,7 @@ type box struct {
 	tmpfs   string   // what is below it exists for commands, but not for the archive calls
 	buried  []string // what an archive call wrote below tmpfs, where nobody finds it
 	stopped bool
+	mounts  []Mount
 	run     func(*proc) int // nil knows only the commands of WriteFile
 }
 
@@ -166,7 +167,7 @@ func (e *engine) inspect(w http.ResponseWriter, r *http.Request) {
 	b := e.find(w, r)
 	for name, box := range e.boxes {
 		if box == b {
-			_ = json.NewEncoder(w).Encode(map[string]any{"Id": b.id, "Name": "/" + name, "State": map[string]any{"Running": !b.stopped}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": b.id, "Name": "/" + name, "Mounts": b.mounts, "State": map[string]any{"Running": !b.stopped}})
 		}
 	}
 }

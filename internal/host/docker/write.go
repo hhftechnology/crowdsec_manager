@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,8 @@ const (
 //
 // The new text goes beside the file first and is then moved over it. So the container must run,
 // and have touch, rm, mv -T, stat and sync. Without a sync that takes a file, the error is
-// host.ErrNotDurable. A file that is a mount of its own can't be replaced.
+// host.ErrNotDurable. A file that is mounted by itself is host.ErrNotAllowed: nothing can be moved
+// over a mount.
 //
 // If Docker or the container hangs for more than 5 seconds during the move, the error does not say
 // which file is there: it can be the new one. If the container stops before we cleaned up, the new
@@ -40,8 +42,10 @@ const (
 //
 // Only users we trust may write in the folder and those above it. Docker looks a path up again for
 // each step, so nothing here can rule out a folder that is swapped for a link in between. What that
-// can do is limited, see user: who owns the folder of a file that is root's can send our text to
-// another root-owned file of the same name.
+// can do is limited, see chooseUser. Two things are left. Who owns the folder of a file that is
+// root's can send our text to another root-owned file of the same name. And Docker unpacks the new
+// file as root: who swaps the folder just before that, and back before we clean up, leaves our text
+// in a folder of root, as a file of their own under the random name.
 func (c *Client) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
 	if err := c.writeFile(ctx, target, path, data, mode); err != nil {
 		return fmt.Errorf("write %s in %s: %w", path, target, err)
@@ -71,6 +75,9 @@ func (c *Client) writeFile(ctx context.Context, target, p string, data []byte, m
 		head.Uid, head.Gid = old.head.Uid, old.head.Gid
 	case !errors.Is(err, host.ErrNotFound) || old.path == "":
 		return err
+	}
+	if slices.ContainsFunc(b.Mounts, func(m Mount) bool { return path.Clean(m.Destination) == old.path }) {
+		return fmt.Errorf("%s is mounted as a single file, so it can't be replaced; mount its folder instead: %w", old.path, host.ErrNotAllowed)
 	}
 	// Who owns a link can point it anywhere, so it may lead only to a file of the same owner.
 	if old.link && old.linkOwner != 0 && (old.head == nil || old.linkOwner != head.Uid) {

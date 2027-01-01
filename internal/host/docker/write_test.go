@@ -164,6 +164,29 @@ func TestWriteFileRefused(t *testing.T) {
 	}
 }
 
+// Linux does not let a move replace a mount, so nothing may be sent and the user must learn why.
+func TestWriteFileMountedFile(t *testing.T) {
+	e := newEngine(t)
+	b := e.add("crowdsec", "1", nil)
+	b.mounts = []Mount{{Type: "bind", Destination: "/etc/single"}, {Type: "bind", Destination: "/etc"}}
+	b.files["/etc/single"] = &file{data: []byte("old"), uid: 1000, gid: 1000}
+	b.files["/etc/link"] = &file{link: "/etc/single"}
+	c := serve(t, e)
+	for _, p := range []string{"/etc/single", "/etc//single", "/etc/link"} {
+		err := c.WriteFile(t.Context(), "crowdsec", p, []byte("new"), 0o600)
+		if !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "/etc/single is mounted as a single file") || !strings.Contains(err.Error(), "mount its folder") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if users := usersOf(e); users != nil || slices.ContainsFunc(e.seen(), func(r string) bool { return strings.HasPrefix(r, "PUT") }) {
+		t.Errorf("something was tried, as %q", users)
+	}
+	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/other", []byte("new"), 0o600); err != nil {
+		t.Errorf("a file in a mounted folder: %v", err)
+	}
+	b.only(t, map[string]string{"/etc/single": "old", "/etc/other": "new"})
+}
+
 // Without the right to change the folder, no text may be sent: it could not be removed again.
 func TestWriteFileChecksFolderFirst(t *testing.T) {
 	for _, broken := range []string{"touch", "rm"} {

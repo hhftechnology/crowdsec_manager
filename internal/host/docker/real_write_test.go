@@ -159,8 +159,8 @@ func TestRealMountedFile(t *testing.T) {
 	}
 	c := realClient(t)
 	box := start(t, "-v", onHost+":/srv/f", "alpine", "sleep", "300")
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); err == nil {
-		t.Error("no error")
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "mount its folder") {
+		t.Errorf("got %v", err)
 	}
 	if got := asRoot(t, box, "cat", "/srv/f"); got != "old" {
 		t.Errorf("the file is now %q", got)
