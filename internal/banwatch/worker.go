@@ -241,6 +241,9 @@ func (f *follower) stream(ctx context.Context) bool {
 	start := time.Now()
 	if err := s.receive(ctx, f.Pull); err != nil {
 		f.needAll = true
+		if f.state == StateFallback && network(err) {
+			return false // that is known, and the lists may be fine
+		}
 		f.failed(ctx, err)
 		return false
 	}

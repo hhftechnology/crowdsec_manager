@@ -61,6 +61,10 @@ func TestFallsBackAndReturns(t *testing.T) {
 		if n := len(l.asked); n != 4+4 {
 			t.Errorf("the stream was tried %d times", n)
 		}
+		// Once for the first failure, once for the fallback and once for what that means.
+		if n := strings.Count(f.logs.String(), "trouble with a site"); n != 3 {
+			t.Errorf("%d lines about the same trouble: %s", n, f.logs.String())
+		}
 		done := f.w.Watch()
 		before := len(f.recent)
 		f.sleep(2 * time.Minute)
