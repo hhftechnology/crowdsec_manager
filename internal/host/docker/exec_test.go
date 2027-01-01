@@ -208,3 +208,31 @@ func TestExecBadStream(t *testing.T) {
 		t.Errorf("a writer that fails: %v", err)
 	}
 }
+
+// A command can close its output and go on, so the end of the output is not its end.
+func TestExecOutputEndsFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEngine(t)
+		ended := make(chan struct{}, 2)
+		e.add("crowdsec", "1", func(p *proc) int {
+			_ = p.conn.Close()
+			<-time.After(5 * time.Second) // fake time
+			ended <- struct{}{}
+			return 4
+		})
+		c := inMemory(t, e)
+		err := c.Exec(t.Context(), "crowdsec", []string{"daemon"}, nil, nil, nil)
+		if exit, ok := errors.AsType[*host.ExitError](err); !ok || exit.Code != 4 {
+			t.Errorf("got %v", err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		err = c.Exec(ctx, "crowdsec", []string{"daemon"}, nil, nil, nil)
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d > 1100*time.Millisecond {
+			t.Errorf("cancelled: %v after %v", err, d)
+		}
+		<-ended
+		<-ended // the second command runs on after we left
+	})
+}

@@ -160,7 +160,7 @@ func TestWriteFileCancelled(t *testing.T) {
 		c := inMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPut {
 				cancel()
-				time.Sleep(time.Second) // fake time: Docker finishes what it began
+				<-time.After(time.Second) // fake time: Docker finishes what it began
 			}
 			e.ServeHTTP(w, r)
 		}))
