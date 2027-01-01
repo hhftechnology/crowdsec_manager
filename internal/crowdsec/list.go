@@ -10,8 +10,9 @@ import (
 // Decisions gives sink everything that is in force, for when the stream can't be reached.
 //
 // It has the same bans as the stream with one difference: of several with the same address and action,
-// cscli prints only the newest. The address is banned either way, but the others, and with them the
-// real end of the ban, are missing until the next full answer of the stream.
+// cscli prints only the newest. So a longer ban is missing behind a shorter one that came later. An address
+// can even be missing when the newest was deleted but came in one import with others that are in force.
+// The next full answer of the stream puts that right.
 func (c *Cscli) Decisions(ctx context.Context, sink Sink) error {
 	return c.listDecisions(ctx, sink, true)
 }

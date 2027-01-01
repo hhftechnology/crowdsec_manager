@@ -1,4 +1,4 @@
-// Package allowlists is one complete feature. Copy its shape for other features.
+// Package allowlists holds the rules for addresses that are never banned.
 // Core packages know nothing about HTTP, Docker or any proxy.
 package allowlists
 

@@ -87,13 +87,13 @@ import random
 random.seed(1); print('duration,scope,value')
 for i in random.sample(range(1<<24,200<<24),$n): print(f'24h,ip,{i>>24}.{i>>16&255}.{i>>8&255}.{i&255}')" > ips.csv
   cs decisions import -i ips.csv --batch 1000 >/dev/null 2>&1
-  t() { curl -fsS -H "X-Api-Key: $key" -o /dev/null -w "$1: %{time_total} s, %{size_download} bytes\n" "http://127.0.0.1:$port/v1/decisions/stream$2"; }
+  t() { curl -fsS -H "X-Api-Key: $key" -o /dev/null -w "$1: %{time_total} s, %{size_download} bytes\n" "http://127.0.0.1:$port/v1/decisions/stream?dedup=false&scopes=ip,range,country,as$2"; }
   m() { local l=$1; shift; python3 -Ic "
 import resource,subprocess,sys,time
 t=time.time(); p=subprocess.Popen(sys.argv[2:],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); n=0
 while b:=p.stdout.read(65536): n+=len(b)
 p.wait(); print(f'{sys.argv[1]}: {time.time()-t:.2f} s, {n} bytes, {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss//1024} MB peak')" "$l" "$root/usr/local/bin/cscli" -c "$w/etc/config.yaml" "$@"; }
-  echo "$n bans"; t "stream, everything" '?startup=true'; t "stream, nothing new" ''
+  echo "$n bans"; t "stream, everything" '&startup=true'; t "stream, nothing new" ''
   m "cscli, everything, raw" decisions list -l 0 -o raw; m "cscli, everything, json" decisions list -l 0 -o json; sleep 4; m "cscli, last 3 s, raw" decisions list --since 3s -o raw
   awk '/VmRSS|VmHWM/{print "CrowdSec "$1,$2/1024" MB"}' "/proc/$pid/status"
 fi
