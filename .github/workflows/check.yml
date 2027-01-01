@@ -1,0 +1,45 @@
+# Runs on every pull request. Same targets as on a developer's machine.
+# Actions are pinned to a full commit, and an update bot should move the pins.
+name: Check
+on:
+  pull_request:
+  push: { branches: [v3, dev] }
+permissions: { contents: read }
+concurrency: { group: 'check-${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix: { target: [check-go, check-ui, check-api, check-hooks] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false } # the linter compares with the target branch
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+        if: matrix.target == 'check-go'
+      - run: npm ci --ignore-scripts && npm ci --prefix api-types --ignore-scripts
+        working-directory: ui
+        if: (matrix.target == 'check-ui' || matrix.target == 'check-api') && hashFiles('ui/package.json') != ''
+      - run: make -f checks.mk ${{ matrix.target }} BASE=origin/${{ github.base_ref || 'v3' }}
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: go.mod }
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+  # One name to require in branch protection. Red unless every needed job succeeded.
+  all-checks:
+    if: always()
+    needs: [check, vulnerabilities]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.check.result }}" = success && test "${{ needs.vulnerabilities.result }}" = success
