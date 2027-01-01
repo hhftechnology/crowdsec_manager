@@ -31,10 +31,16 @@ type engine struct {
 }
 
 type box struct {
-	id    string
-	files map[string]*file
-	run   func(*proc) int // nil knows only rm and mv
+	id      string
+	files   map[string]*file
+	tmpfs   string   // what is below it exists for commands, but not for the archive calls
+	buried  []string // what an archive call wrote below tmpfs, where nobody finds it
+	stopped bool
+	run     func(*proc) int // nil knows only the commands of WriteFile
 }
+
+// shown says whether the archive calls see a path.
+func (b *box) shown(p string) bool { return b.tmpfs == "" || !strings.HasPrefix(p, b.tmpfs+"/") }
 
 type file struct {
 	data     []byte
@@ -65,6 +71,7 @@ func (p *proc) out(kind byte, text string) { _, _ = p.conn.Write(p.frame(kind, t
 
 func newEngine(t *testing.T) *engine {
 	e := &engine{ServeMux: http.NewServeMux(), t: t, boxes: map[string]*box{}, execs: map[string]*proc{}}
+	e.HandleFunc("GET /v1.44/containers/{name}/json", e.inspect)
 	e.HandleFunc("GET /v1.44/containers/{name}/archive", e.getArchive)
 	e.HandleFunc("PUT /v1.44/containers/{name}/archive", e.putArchive)
 	e.HandleFunc("POST /v1.44/containers/{name}/exec", e.createExec)
@@ -89,8 +96,18 @@ func (e *engine) seen() []string {
 func (e *engine) add(name, id string, run func(*proc) int) *box {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.boxes[name] = &box{id: id, files: map[string]*file{"/etc": {dir: true, mode: 0o755}}, run: run}
+	e.boxes[name] = &box{id: id, files: map[string]*file{"/": {dir: true, mode: 0o755}, "/etc": {dir: true, mode: 0o755}}, run: run}
 	return e.boxes[name]
+}
+
+// serveTCP is serve over tcp, where a reset can lose what was sent before it.
+func serveTCP(t *testing.T, h http.Handler) *Client {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serveOn(t, l, "tcp://"+l.Addr().String(), h)
 }
 
 // serve listens on a unix socket of its own and returns a client for it.
@@ -106,11 +123,16 @@ func serve(t *testing.T, h http.Handler) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveOn(t, l, "unix://"+sock, h)
+}
+
+func serveOn(t *testing.T, l net.Listener, addr string, h http.Handler) *Client {
+	t.Helper()
 	srv := &http.Server{Handler: h}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close(); <-done })
-	c, err := New("unix://" + sock)
+	c, err := New(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,12 +145,30 @@ func refuse(w http.ResponseWriter, code int, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
 }
 
+// find takes a name, an id or the start of an id, as Docker does.
 func (e *engine) find(w http.ResponseWriter, r *http.Request) *box {
-	b := e.boxes[r.PathValue("name")]
-	if b == nil {
-		refuse(w, 404, "No such container: "+r.PathValue("name"))
+	name := r.PathValue("name")
+	if b := e.boxes[name]; b != nil {
+		return b
 	}
-	return b
+	for _, b := range e.boxes {
+		if strings.HasPrefix(b.id, name) {
+			return b
+		}
+	}
+	refuse(w, 404, "No such container: "+name)
+	return nil
+}
+
+func (e *engine) inspect(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b := e.find(w, r)
+	for name, box := range e.boxes {
+		if box == b {
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": b.id, "Name": "/" + name, "State": map[string]any{"Running": !b.stopped}})
+		}
+	}
 }
 
 func (e *engine) getArchive(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +180,7 @@ func (e *engine) getArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	p := r.URL.Query().Get("path")
 	f := b.files[p]
-	if f == nil {
+	if f == nil || !b.shown(p) {
 		refuse(w, 404, "Could not find the file "+p)
 		return
 	}
@@ -182,7 +222,12 @@ func (e *engine) putArchive(w http.ResponseWriter, r *http.Request) {
 		refuse(w, 404, "Could not find the file "+dir)
 		return
 	}
-	b.files[path.Join(dir, h.Name)] = &file{data: data, mode: h.Mode, uid: h.Uid, gid: h.Gid}
+	to := path.Join(dir, h.Name)
+	if !b.shown(to) {
+		b.buried = append(b.buried, to)
+		return
+	}
+	b.files[to] = &file{data: data, mode: h.Mode, uid: h.Uid, gid: h.Gid}
 }
 
 func (e *engine) createExec(w http.ResponseWriter, r *http.Request) {
@@ -236,35 +281,52 @@ func (e *engine) runProc(p *proc) int {
 	return e.coreutils(p)
 }
 
-// coreutils is rm and mv, exactly as WriteFile may use them.
+// coreutils is the commands WriteFile may use, exactly as it may use them. Root may do all; others
+// may change what is in their own folders.
 func (e *engine) coreutils(p *proc) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	files := p.box.files
-	switch cmd := strings.Join(p.Cmd, " "); {
-	case p.User != "0":
-		p.out(2, "not user 0")
+	last := p.Cmd[len(p.Cmd)-1]
+	folder := files[path.Dir(last)]
+	allowed := folder != nil && (p.User == "0" || p.User == fmt.Sprintf("%d:%d", folder.uid, folder.gid))
+	switch cmd := strings.Join(p.Cmd[:len(p.Cmd)-1], " "); {
+	case strings.HasPrefix(cmd, "stat -c %u %f --"):
+		for _, name := range p.Cmd[4:] {
+			f := files[name]
+			if f == nil {
+				return 1
+			}
+			kind := int64(0x8000)
+			if f.dir {
+				kind = 0x4000
+			} else if f.link != "" {
+				kind = 0xa000
+			}
+			p.out(1, fmt.Sprintf("%d %x\n", f.uid, kind|f.mode))
+		}
+	case strings.HasPrefix(cmd, "sync -- "):
+	case !allowed:
+		p.out(2, "permission denied")
 		return 1
-	case strings.HasPrefix(cmd, "rm -f -- ") && len(p.Cmd) == 4:
-		if f := files[p.Cmd[3]]; f != nil && f.dir {
+	case cmd == "touch --":
+		files[last] = &file{}
+	case cmd == "rm --" || cmd == "rm -f --":
+		if files[last] == nil && cmd == "rm --" {
 			return 1
 		}
+		delete(files, last)
+	case strings.HasPrefix(cmd, "mv -T -- ") && len(p.Cmd) == 5:
+		if f := files[last]; files[p.Cmd[3]] == nil || f != nil && f.dir {
+			return 1
+		}
+		files[last] = files[p.Cmd[3]]
 		delete(files, p.Cmd[3])
-		return 0
-	case strings.HasPrefix(cmd, "mv -- ") && len(p.Cmd) == 4:
-		from, to := p.Cmd[2], p.Cmd[3]
-		if files[from] == nil {
-			return 1
-		}
-		if f := files[to]; f != nil && f.dir {
-			to = path.Join(to, path.Base(from))
-		}
-		files[to] = files[from]
-		delete(files, from)
-		return 0
+	default:
+		p.out(2, fmt.Sprintf("unexpected command %q", p.Cmd))
+		return 127
 	}
-	p.out(2, fmt.Sprintf("unexpected command %q", p.Cmd))
-	return 127
+	return 0
 }
 
 func (e *engine) inspectExec(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -131,21 +132,73 @@ func TestExecStdinNotRead(t *testing.T) {
 	}
 }
 
+// Exec waits a little for a Read that is still running, unless the caller has left.
 func TestExecStdinBlocks(t *testing.T) {
+	for name, c := range map[string]struct {
+		cancel    bool
+		from, to  time.Duration
+		wantError error
+	}{
+		"command ended": {false, time.Second, 3 * time.Second, nil},
+		"cancelled":     {true, 0, 100 * time.Millisecond, context.Canceled},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e := newEngine(t)
+			e.add("crowdsec", "1", func(p *proc) int {
+				if c.cancel {
+					cancel()
+					_, _ = io.Copy(io.Discard, p.in)
+				}
+				return 0
+			})
+			r, w := io.Pipe()
+			start := time.Now()
+			if err := inMemory(t, e).Exec(ctx, "crowdsec", []string{"true"}, r, nil, nil); !errors.Is(err, c.wantError) {
+				t.Errorf("%s: %v", name, err)
+			}
+			if d := time.Since(start); d < c.from || d > c.to {
+				t.Errorf("%s: returned after %v", name, d)
+			}
+			// The goroutine in Read ends as soon as Read does; synctest fails if it stays.
+			_ = w.Close()
+		})
+	}
+}
+
+// lateError fails a second after it was asked, when the command has long ended well.
+type lateError struct{}
+
+func (lateError) Read([]byte) (int, error) {
+	<-time.After(time.Second)
+	return 0, errors.New("disk gone")
+}
+
+func TestExecStdinFailsLate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEngine(t)
 		e.add("crowdsec", "1", func(*proc) int { return 0 })
-		r, w := io.Pipe()
-		start := time.Now()
-		if err := inMemory(t, e).Exec(t.Context(), "crowdsec", []string{"true"}, r, nil, nil); err != nil {
-			t.Fatal(err)
+		err := inMemory(t, e).Exec(t.Context(), "crowdsec", []string{"true"}, lateError{}, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "disk gone") {
+			t.Errorf("half the input counted as all of it: %v", err)
 		}
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Errorf("waited %v for a reader that never answers", d)
-		}
-		// The goroutine in Read ends as soon as Read does; synctest fails if it stays.
-		_ = w.Close()
 	})
+}
+
+// Over tcp a reset throws away output that was on its way, so it can't count as the end.
+func TestExecResetOverTCP(t *testing.T) {
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int {
+		p.out(1, "first")
+		p.out(1, "second")
+		_ = p.conn.(*net.TCPConn).SetLinger(0) // closing now resets, as it does with input left unread
+		return 0
+	})
+	err := serveTCP(t, e).Exec(t.Context(), "crowdsec", []string{"head"}, strings.NewReader("input"), io.Discard, nil)
+	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("got %v", err)
+	}
 }
 
 type brokenReader struct{}

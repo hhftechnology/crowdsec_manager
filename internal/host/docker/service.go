@@ -33,37 +33,28 @@ func (c *Client) service(ctx context.Context, target string, a host.Action) (hos
 	default:
 		return host.Status{}, errors.New("unknown action")
 	}
-	if call != "" {
-		var err error
-		if r.path, err = containerPath(target, call); err != nil {
-			return host.Status{}, err
-		}
-		if err := c.call(ctx, r, nil); err != nil {
-			return host.Status{}, err
-		}
-	}
-	p, err := containerPath(target, "/json")
+	b, err := c.find(ctx, target)
 	if err != nil {
 		return host.Status{}, err
 	}
-	var info struct {
-		State struct {
-			Running   bool
-			StartedAt time.Time
+	if call != "" {
+		r.path = b.call(call)
+		if err := c.call(ctx, r, nil); err != nil {
+			return host.Status{}, err
+		}
+		if b, err = c.inspect(ctx, b.ID); err != nil {
+			return host.Status{}, err
 		}
 	}
-	if err := c.call(ctx, request{method: http.MethodGet, path: p}, &info); err != nil {
-		return host.Status{}, err
-	}
-	return host.Status{Running: info.State.Running, Since: info.State.StartedAt}, nil
+	return host.Status{Running: b.State.Running, Since: b.State.StartedAt}, nil
 }
 
 // Logs returns what a container wrote, stdout and stderr in the order Docker has them.
 // A zero since means everything. With follow it goes on until Close or the end of ctx.
 func (c *Client) Logs(ctx context.Context, target string, since time.Time, follow bool) (io.ReadCloser, error) {
-	p, err := containerPath(target, "/logs")
+	b, err := c.find(ctx, target)
 	if err != nil {
-		return nil, fmt.Errorf("read logs: %w", err)
+		return nil, fmt.Errorf("read logs of %s: %w", target, err)
 	}
 	q := url.Values{"stdout": {"1"}, "stderr": {"1"}}
 	if follow {
@@ -72,7 +63,7 @@ func (c *Client) Logs(ctx context.Context, target string, since time.Time, follo
 	if !since.IsZero() {
 		q.Set("since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()))
 	}
-	res, err := c.send(ctx, request{method: http.MethodGet, path: p, query: q})
+	res, err := c.send(ctx, request{method: http.MethodGet, path: b.call("/logs"), query: q})
 	if err != nil {
 		return nil, fmt.Errorf("read logs of %s: %w", target, err)
 	}

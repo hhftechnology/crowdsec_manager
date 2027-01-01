@@ -19,7 +19,8 @@ import (
 const (
 	keepStderr = 4 << 10
 	maxFrame   = 16 << 20              // Docker sends at most some tens of KB at once
-	stdinGrace = 50 * time.Millisecond // how long Exec waits for a reader that still blocks
+	stdinGrace = 2 * time.Second       // how long Exec waits for a Read that is still running
+	leaveGrace = 50 * time.Millisecond // the same when the caller has left
 	firstPoll  = 5 * time.Millisecond
 	slowPoll   = time.Second
 )
@@ -29,20 +30,33 @@ const (
 // Docker has no call to stop a command. When ctx ends, Exec closes the connection and
 // returns; the command gets the end of its input and runs on until it ends by itself.
 //
-// Nothing can interrupt a Read of stdin. If the command ends while one still blocks, Exec
-// returns without it. That one goroutine ends when the Read does, and sends its data nowhere.
+// Nothing can interrupt a Read of stdin. If one still runs when the command has ended, Exec waits
+// for it about 2 seconds, or only a moment when ctx ended, and then returns without it. That one
+// goroutine ends when the Read does, and sends its data nowhere.
+//
+// A Write of the caller's stdout or stderr that blocks for ever holds Exec, also after ctx ended.
+//
+// When a command leaves input unread, Docker resets the connection. Over tcp that can lose output
+// that was on its way, so there it is an error, even if the command itself did well.
 func (c *Client) Exec(ctx context.Context, target string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	return c.exec(ctx, target, "", argv, stdin, stdout, stderr)
+	b, err := c.find(ctx, target)
+	if err == nil {
+		err = c.exec(ctx, b, "", argv, stdin, stdout, stderr)
+	}
+	if _, ended := errors.AsType[*host.ExitError](err); err == nil || ended {
+		return err
+	}
+	return fmt.Errorf("run command in %s: %w", target, err)
 }
 
 // exec is Exec as a given user; an empty user is the container's own.
-func (c *Client) exec(ctx context.Context, target, user string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func (c *Client) exec(ctx context.Context, b found, user string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(argv) == 0 {
-		return errors.New("run in container: no command")
+		return errors.New("no command")
 	}
-	id, err := c.createExec(ctx, target, user, argv, stdin != nil)
+	id, err := c.createExec(ctx, b, user, argv, stdin != nil)
 	if err != nil {
-		return fmt.Errorf("prepare command in %s: %w", target, err)
+		return fmt.Errorf("prepare it: %w", err)
 	}
 	last := &tail{}
 	if stderr == nil {
@@ -55,11 +69,11 @@ func (c *Client) exec(ctx context.Context, target, user string, argv []string, s
 		if ctx.Err() != nil {
 			err = ctx.Err() // "closed connection" is only how we stopped
 		}
-		return fmt.Errorf("run command in %s: %w", target, err)
+		return err
 	}
 	code, err := c.exitCode(ctx, id)
 	if err != nil {
-		return fmt.Errorf("read how the command in %s ended: %w", target, err)
+		return fmt.Errorf("read how it ended: %w", err)
 	}
 	if code != 0 {
 		return &host.ExitError{Code: code, Stderr: string(last.kept)}
@@ -67,11 +81,7 @@ func (c *Client) exec(ctx context.Context, target, user string, argv []string, s
 	return nil
 }
 
-func (c *Client) createExec(ctx context.Context, target, user string, argv []string, stdin bool) (string, error) {
-	p, err := containerPath(target, "/exec")
-	if err != nil {
-		return "", err
-	}
+func (c *Client) createExec(ctx context.Context, b found, user string, argv []string, stdin bool) (string, error) {
 	body, err := json.Marshal(struct {
 		Cmd                                     []string
 		User                                    string
@@ -81,7 +91,7 @@ func (c *Client) createExec(ctx context.Context, target, user string, argv []str
 		return "", fmt.Errorf("describe command: %w", err)
 	}
 	var made struct{ ID string }
-	err = c.call(ctx, request{method: http.MethodPost, path: p, body: body, contentType: "application/json"}, &made)
+	err = c.call(ctx, request{method: http.MethodPost, path: b.call("/exec"), body: body, contentType: "application/json"}, &made)
 	return made.ID, err
 }
 
@@ -108,18 +118,34 @@ func (c *Client) attach(ctx context.Context, id string, stdin io.Reader, stdout,
 	}
 	fed := make(chan error, 1)
 	go func() { fed <- feed(conn, stdin) }()
-	outErr := split(&frames{r: bufio.NewReader(conn), resetIsEnd: true}, stdout, stderr)
+	out := &frames{r: bufio.NewReader(conn), resetIsEnd: c.network == "unix"}
+	outErr := split(out, stdout, stderr)
 	_ = conn.Close() // ends a Write that waits for a command that no longer reads
-	grace := time.NewTimer(stdinGrace)
-	defer grace.Stop()
-	select {
-	case err := <-fed:
-		if err != nil && outErr != nil {
-			return err // the reason why the connection ended
-		}
-	case <-grace.C:
+	if err := await(ctx, fed); err != nil {
+		return err // the command got half its input, however well it ended
 	}
 	return outErr
+}
+
+// await returns the error of stdin, or nil when a Read hangs.
+func await(ctx context.Context, fed <-chan error) error {
+	slow := time.NewTimer(stdinGrace)
+	defer slow.Stop()
+	select {
+	case err := <-fed:
+		return err
+	case <-slow.C:
+		return nil
+	case <-ctx.Done():
+	}
+	quick := time.NewTimer(leaveGrace)
+	defer quick.Stop()
+	select {
+	case err := <-fed:
+		return err
+	case <-quick.C:
+		return nil
+	}
 }
 
 // duplex is the body of an answer that switched to a raw connection.
@@ -196,7 +222,8 @@ func (t *tail) Write(p []byte) (int, error) {
 // one byte for the stream, three empty ones, four for the length, then the text.
 type frames struct {
 	r io.Reader
-	// A command that leaves input unread makes Docker reset the connection instead of ending it.
+	// A command that leaves input unread makes Docker reset the connection instead of ending it. On a
+	// unix socket everything sent before still arrives; over tcp it may not.
 	resetIsEnd bool
 }
 
@@ -204,8 +231,11 @@ type frames struct {
 func (f *frames) next() (stream byte, size int64, err error) {
 	var head [8]byte
 	n, err := io.ReadFull(f.r, head[:])
-	if n == 0 && f.resetIsEnd && errors.Is(err, syscall.ECONNRESET) {
-		return 0, 0, io.EOF
+	if n == 0 && errors.Is(err, syscall.ECONNRESET) {
+		if f.resetIsEnd {
+			return 0, 0, io.EOF
+		}
+		return 0, 0, fmt.Errorf("it may be incomplete: %w", err)
 	}
 	if err != nil {
 		return 0, 0, err

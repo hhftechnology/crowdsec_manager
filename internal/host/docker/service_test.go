@@ -20,7 +20,7 @@ func TestService(t *testing.T) {
 	started := time.Date(2027, 1, 1, 10, 0, 0, 5, time.UTC)
 	running := true
 	e.HandleFunc("GET /v1.44/containers/crowdsec/json", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"State":{"Running":%v,"StartedAt":%q}}`, running, started.Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(w, `{"Id":"crowdsec","Name":"/crowdsec","State":{"Running":%v,"StartedAt":%q}}`, running, started.Format(time.RFC3339Nano))
 	})
 	e.HandleFunc("POST /v1.44/containers/crowdsec/kill", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	e.HandleFunc("POST /v1.44/containers/crowdsec/restart", func(w http.ResponseWriter, _ *http.Request) {
@@ -41,9 +41,10 @@ func TestService(t *testing.T) {
 		if err != nil || !got.Running || !got.Since.Equal(started) {
 			t.Errorf("%s: %+v, %v", tt.action, got, err)
 		}
-		want := []string{tt.call, "GET /v1.44/containers/crowdsec/json"}
+		look := "GET /v1.44/containers/crowdsec/json"
+		want := []string{look, tt.call, look}
 		if tt.call == "" {
-			want = want[1:]
+			want = want[:1]
 		}
 		if calls := e.seen()[before:]; !slices.Equal(calls, want) {
 			t.Errorf("%s: called %q", tt.action, calls)
@@ -65,19 +66,24 @@ func TestServiceRefused(t *testing.T) {
 			refuse(w, 409, "container is not running")
 			return
 		}
-		refuse(w, 404, "No such container")
+		if strings.Contains(r.URL.Path, "/gone/") {
+			refuse(w, 404, "No such container")
+			return
+		}
+		_, _ = io.WriteString(w, `{"Id":"1","Name":"/x"}`)
 	}))
 	if _, err := c.Service(t.Context(), "x", host.ActionReload); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Errorf("reload: %v", err)
 	}
-	if _, err := c.Service(t.Context(), "x", host.ActionStatus); !errors.Is(err, host.ErrNotFound) {
+	if _, err := c.Service(t.Context(), "gone", host.ActionStatus); !errors.Is(err, host.ErrNotFound) {
 		t.Errorf("status: %v", err)
 	}
 }
 
 func logEngine(t *testing.T, contentType string, write func(io.Writer), ask *string) http.Handler {
 	e := newEngine(t)
-	e.HandleFunc("GET /v1.44/containers/crowdsec/logs", func(w http.ResponseWriter, r *http.Request) {
+	e.add("crowdsec", "1", nil)
+	e.HandleFunc("GET /v1.44/containers/1/logs", func(w http.ResponseWriter, r *http.Request) {
 		if ask != nil {
 			*ask = r.URL.RawQuery
 		}

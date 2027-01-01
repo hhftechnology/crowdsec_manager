@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
 )
@@ -27,6 +28,7 @@ const (
 	dialTimeout = 10 * time.Second
 	maxJSON     = 8 << 20 // thousands of containers fit
 	maxError    = 64 << 10
+	maxMessage  = 500
 )
 
 // Client talks to one Docker engine. It is safe for use by several goroutines.
@@ -34,13 +36,12 @@ type Client struct {
 	http          *http.Client
 	dialer        net.Dialer
 	network, addr string
-	writing       chan struct{} // holds a token while WriteFile runs
 }
 
 // New checks the address and connects later, with each call.
 // It takes "unix:///var/run/docker.sock" or "tcp://host:port".
 func New(addr string) (*Client, error) {
-	c := &Client{dialer: net.Dialer{Timeout: dialTimeout}, writing: make(chan struct{}, 1)}
+	c := &Client{dialer: net.Dialer{Timeout: dialTimeout}}
 	if sock, ok := strings.CutPrefix(addr, "unix://"); ok && path.IsAbs(sock) {
 		c.network, c.addr = "unix", sock
 	} else if hostPort, ok := strings.CutPrefix(addr, "tcp://"); ok && validHostPort(hostPort) {
@@ -74,10 +75,20 @@ func onlyPrivate(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("check Docker address: %w", err)
 	}
-	if ip := ap.Addr().Unmap(); !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
-		return fmt.Errorf("%s is a public address, Docker is only used on private ones: %w", ip, host.ErrNotAllowed)
+	if ip := ap.Addr().Unmap(); !private(ip) {
+		return fmt.Errorf("%s is not a private address, Docker is only used on those: %w", ip, host.ErrNotAllowed)
 	}
 	return nil
+}
+
+func private(ip netip.Addr) bool {
+	switch ip.String() {
+	case "100.100.100.200", "fd00:ec2::254", "fd20:ce::254":
+		return false // here clouds give their machines keys; the fourth, 169.254.169.254, is link-local
+	}
+	// 100.64.0.0/10 is what providers and Tailscale use inside their networks. It is not public.
+	shared := netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64}), 10)
+	return ip.IsLoopback() || ip.IsPrivate() || shared.Contains(ip)
 }
 
 func (c *Client) dial(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -88,14 +99,40 @@ func (c *Client) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	return conn, err
 }
 
-// containerPath is the address of one container. The name is looked up by Docker on
-// every call, so a container that was made again under the same name keeps working.
-func containerPath(target, call string) (string, error) {
+// found is what Docker says about one container.
+type found struct {
+	ID, Name string
+	State    struct {
+		Running, Paused bool
+		StartedAt       time.Time
+	}
+}
+
+// call is the address of a call for this container.
+func (b found) call(name string) string { return "/containers/" + url.PathEscape(b.ID) + name }
+
+// find looks a container up by its name. Every operation starts here and then uses the id, so all
+// its steps reach the same container. The id is not kept, so one made again under the name works.
+func (c *Client) find(ctx context.Context, target string) (found, error) {
 	// No container has such a name, and "." or ".." would change the address.
 	if strings.Trim(target, ".") == "" {
-		return "", fmt.Errorf("container %q: %w", target, host.ErrNotFound)
+		return found{}, fmt.Errorf("container %q: %w", target, host.ErrNotFound)
 	}
-	return "/containers/" + url.PathEscape(target) + call, nil
+	b, err := c.inspect(ctx, target)
+	if err != nil {
+		return found{}, err
+	}
+	// Docker also takes an id or the start of one, and would give us some other container.
+	if b.ID == "" || strings.TrimPrefix(b.Name, "/") != target {
+		return found{}, fmt.Errorf("container %q: %w", target, host.ErrNotFound)
+	}
+	return b, nil
+}
+
+func (c *Client) inspect(ctx context.Context, nameOrID string) (found, error) {
+	var b found
+	err := c.call(ctx, request{method: http.MethodGet, path: found{ID: nameOrID}.call("/json")}, &b)
+	return b, err
 }
 
 // request is one call to Docker.
@@ -143,10 +180,22 @@ func answerError(res *http.Response) error {
 	if json.NewDecoder(io.LimitReader(res.Body, maxError)).Decode(&answer) != nil || answer.Message == "" {
 		answer.Message = http.StatusText(res.StatusCode)
 	}
+	message := printable(answer.Message)
 	if res.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("docker: %s: %w", answer.Message, host.ErrNotFound)
+		return fmt.Errorf("docker: %s: %w", message, host.ErrNotFound)
 	}
-	return fmt.Errorf("docker answered %d: %s", res.StatusCode, answer.Message)
+	return fmt.Errorf("docker answered %d: %s", res.StatusCode, message)
+}
+
+// printable makes a text safe for one line of a log, and short.
+func printable(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.ToValidUTF8(s[:min(len(s), maxMessage)], "")
 }
 
 // call sends a request and reads a JSON answer into out, or ignores the answer when out is nil.
@@ -184,16 +233,16 @@ type Mount struct {
 
 // List returns all containers, also stopped ones.
 func (c *Client) List(ctx context.Context) ([]Container, error) {
-	var found []struct {
+	var all []struct {
 		Container
 		Names []string
 	}
-	err := c.call(ctx, request{method: http.MethodGet, path: "/containers/json", query: url.Values{"all": {"1"}}}, &found)
+	err := c.call(ctx, request{method: http.MethodGet, path: "/containers/json", query: url.Values{"all": {"1"}}}, &all)
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
-	list := make([]Container, 0, len(found))
-	for _, f := range found {
+	list := make([]Container, 0, len(all))
+	for _, f := range all {
 		for _, n := range f.Names {
 			// "/web/db" is what a link from web calls it, not its own name.
 			if n = strings.TrimPrefix(n, "/"); !strings.Contains(n, "/") {

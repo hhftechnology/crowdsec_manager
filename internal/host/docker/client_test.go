@@ -3,16 +3,20 @@ package docker
 import (
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
 )
+
+var _ host.Host = (*Client)(nil)
 
 func TestNewAddress(t *testing.T) {
 	for addr, ok := range map[string]bool{
@@ -41,10 +45,14 @@ func TestNewAddress(t *testing.T) {
 func TestOnlyPrivateAddresses(t *testing.T) {
 	for addr, ok := range map[string]bool{
 		"127.0.0.1:2375": true, "[::1]:2375": true, "10.1.2.3:2375": true, "172.16.0.1:2375": true,
-		"192.168.1.5:2375": true, "[fd00::1]:2375": true, "169.254.1.1:2375": true, "[fe80::1%eth0]:2375": true,
+		"192.168.1.5:2375": true, "[fd00::1]:2375": true, "100.64.0.1:2375": true, "100.127.255.254:2375": true,
 		"[::ffff:10.0.0.1]:2375": true,
 		"192.0.2.1:2375":         false, "8.8.8.8:2375": false, "[2001:db8::1]:2375": false,
 		"[::ffff:8.8.8.8]:2375": false, "0.0.0.0:2375": false, "172.32.0.1:2375": false,
+		"100.63.255.255:2375": false, "100.128.0.0:2375": false,
+		// Link-local, and the addresses where clouds give out keys.
+		"169.254.1.1:2375": false, "169.254.169.254:80": false, "[fe80::1%eth0]:2375": false,
+		"100.100.100.200:80": false, "[::ffff:100.100.100.200]:80": false, "[fd00:ec2::254]:80": false, "[fd20:ce::254]:80": false,
 	} {
 		err := onlyPrivate("tcp", addr, nil)
 		if (err == nil) != ok {
@@ -64,17 +72,7 @@ func TestOnlyPrivateAddresses(t *testing.T) {
 }
 
 func TestListOverTCP(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]") })}
-	go func() { _ = srv.Serve(l) }()
-	t.Cleanup(func() { _ = srv.Close() })
-	c, err := New("tcp://" + l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := serveTCP(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]") }))
 	if got, err := c.List(t.Context()); err != nil || len(got) != 0 {
 		t.Fatalf("List: %v, %v", got, err)
 	}
@@ -125,6 +123,12 @@ func TestDockerErrors(t *testing.T) {
 	if err := answer(500, strings.Repeat("x", 1<<20)); err == nil || len(err.Error()) > 1000 {
 		t.Errorf("a huge error body gave %.100v", err)
 	}
+	if err := answer(500, `{"message":"`+strings.Repeat("ü", 400)+`"}`); err == nil || len(err.Error()) > 600 || !utf8.ValidString(err.Error()) {
+		t.Errorf("a long message gave %v", err)
+	}
+	if err := answer(500, `{"message":"red\u001b[31m\nlevel=INFO"}`); err == nil || strings.ContainsAny(err.Error(), "\x1b\n") {
+		t.Errorf("control characters came through: %q", err)
+	}
 	if err := answer(200, `["`+strings.Repeat("x", maxJSON)+`"]`); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("a huge answer gave %v", err)
 	}
@@ -148,11 +152,34 @@ func TestMissingContainer(t *testing.T) {
 
 func TestNamesAreEscaped(t *testing.T) {
 	e := newEngine(t)
+	e.add("a/b?c=d", "1", nil)
 	c := serve(t, e)
 	_, _ = c.ReadFile(t.Context(), "a/b?c=d", "/etc/x&path=/y z")
-	want := "GET /v1.44/containers/a%2Fb%3Fc=d/archive?path=%2Fetc%2Fx%26path%3D%2Fy+z"
-	if got := e.seen(); len(got) != 1 || got[0] != want {
+	want := []string{
+		"GET /v1.44/containers/a%2Fb%3Fc=d/json",
+		"GET /v1.44/containers/1/archive?path=%2Fetc%2Fx%26path%3D%2Fy+z",
+	}
+	if got := e.seen(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// Docker also takes the start of an id. So the name of a container that is gone could mean another one.
+func TestStartOfAnID(t *testing.T) {
+	e := newEngine(t)
+	b := e.add("traefik", "cafe1234", func(*proc) int { t.Error("a command ran"); return 0 })
+	b.files["/etc/f"] = &file{data: []byte("x")}
+	c := serve(t, e)
+	_, readErr := c.ReadFile(t.Context(), "cafe", "/etc/f")
+	_, statusErr := c.Service(t.Context(), "cafe", host.ActionStatus)
+	_, logsErr := c.Logs(t.Context(), "cafe", time.Time{}, false)
+	for what, err := range map[string]error{
+		"exec": c.Exec(t.Context(), "cafe", []string{"true"}, nil, nil, nil), "read": readErr, "status": statusErr, "logs": logsErr,
+		"write": c.WriteFile(t.Context(), "cafe", "/etc/f", nil, 0o600), "whole id": c.Exec(t.Context(), "cafe1234", []string{"true"}, nil, nil, nil),
+	} {
+		if !errors.Is(err, host.ErrNotFound) {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }
 
