@@ -1,0 +1,210 @@
+package docker
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/hhftechnology/crowdsec-manager/internal/host"
+)
+
+// inMemory gives a client whose network lives inside a synctest bubble.
+func inMemory(t *testing.T, h http.Handler) *Client {
+	t.Helper()
+	c, err := New("unix:///in-memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := httptest.NewTestServer(t, h).Client().Transport.(*http.Transport)
+	tr.DisableKeepAlives = true
+	c.http.Transport = tr
+	return c
+}
+
+func TestExecSplitsOutput(t *testing.T) {
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int {
+		all := append(append(p.frame(1, "a"), p.frame(2, "x")...), p.frame(1, "b")...)
+		for len(all) > 0 { // chunks that end inside headers and texts
+			n := min(5, len(all))
+			_, _ = p.conn.Write(all[:n])
+			all = all[n:]
+		}
+		return 0
+	})
+	c := serve(t, e)
+	var out, errOut strings.Builder
+	if err := c.Exec(t.Context(), "crowdsec", []string{"x"}, nil, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "ab" || errOut.String() != "x" {
+		t.Fatalf("stdout %q, stderr %q", out.String(), errOut.String())
+	}
+	if err := c.Exec(t.Context(), "crowdsec", []string{"x"}, nil, nil, nil); err != nil {
+		t.Fatalf("without readers and writers: %v", err)
+	}
+}
+
+func TestExecArguments(t *testing.T) {
+	e := newEngine(t)
+	var got proc
+	e.add("crowdsec", "1", func(p *proc) int { got = *p; return 0 })
+	argv := []string{"echo", "two words", `"quoted"`, "$(id)", ""}
+	if err := serve(t, e).Exec(t.Context(), "crowdsec", argv, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Cmd, "|") != strings.Join(argv, "|") || got.User != "" || got.AttachStdin {
+		t.Fatalf("Docker was asked for %+v", got)
+	}
+}
+
+func TestExecWithoutCommand(t *testing.T) {
+	if err := serve(t, newEngine(t)).Exec(t.Context(), "crowdsec", nil, nil, nil, nil); err == nil {
+		t.Fatal("no command, no error")
+	}
+}
+
+func TestExecExitCode(t *testing.T) {
+	e := newEngine(t)
+	long := strings.Repeat("a", 3000) + strings.Repeat("b", 3000) + "the end"
+	e.add("crowdsec", "1", func(p *proc) int {
+		p.out(2, long[:100])
+		p.out(2, long[100:])
+		return 3
+	})
+	var errOut strings.Builder
+	err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"cscli", "secret-argument"}, nil, nil, &errOut)
+	exit, ok := errors.AsType[*host.ExitError](err)
+	if !ok || exit.Code != 3 {
+		t.Fatalf("got %v", err)
+	}
+	if exit.Stderr != long[len(long)-4096:] {
+		t.Errorf("kept %d bytes of stderr, ending %q", len(exit.Stderr), exit.Stderr[max(0, len(exit.Stderr)-10):])
+	}
+	if errOut.String() != long {
+		t.Error("the writer did not get all of stderr")
+	}
+	if strings.Contains(err.Error(), "secret-argument") || strings.Contains(err.Error(), "the end") {
+		t.Errorf("the error text tells too much: %v", err)
+	}
+}
+
+func TestExecStdin(t *testing.T) {
+	e := newEngine(t)
+	var got []byte
+	e.add("crowdsec", "1", func(p *proc) int {
+		got, _ = io.ReadAll(p.in) // ends only when the client closes its half
+		p.out(1, "done")
+		return 0
+	})
+	want := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	var out strings.Builder
+	if err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"cat"}, bytes.NewReader(want), &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustEqual(t, "stdin", got, want)
+	if out.String() != "done" {
+		t.Fatalf("output after the end of input: %q", out.String())
+	}
+}
+
+// The command leaves with most of its input unread, which resets the connection.
+func TestExecStdinNotRead(t *testing.T) {
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int {
+		_, _ = io.ReadFull(p.in, make([]byte, 10))
+		p.out(1, "enough")
+		return 0
+	})
+	var out strings.Builder
+	err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"head"}, bytes.NewReader(make([]byte, 8<<20)), &out, nil)
+	if err != nil || out.String() != "enough" {
+		t.Fatalf("%q, %v", out.String(), err)
+	}
+}
+
+func TestExecStdinBlocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEngine(t)
+		e.add("crowdsec", "1", func(*proc) int { return 0 })
+		r, w := io.Pipe()
+		start := time.Now()
+		if err := inMemory(t, e).Exec(t.Context(), "crowdsec", []string{"true"}, r, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > 100*time.Millisecond {
+			t.Errorf("waited %v for a reader that never answers", d)
+		}
+		// The goroutine in Read ends as soon as Read does; synctest fails if it stays.
+		_ = w.Close()
+	})
+}
+
+type brokenReader struct{}
+
+func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("disk gone") }
+
+func TestExecStdinFails(t *testing.T) {
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int { _, _ = io.Copy(io.Discard, p.in); return 0 })
+	err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"cat"}, brokenReader{}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "disk gone") {
+		t.Fatalf("half the input counted as all of it: %v", err)
+	}
+}
+
+func TestExecStopsWithContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEngine(t)
+		e.add("crowdsec", "1", func(p *proc) int { _, _ = io.Copy(io.Discard, p.in); return 0 })
+		c := inMemory(t, e)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- c.Exec(ctx, "crowdsec", []string{"sleep", "1000"}, nil, nil, nil) }()
+		synctest.Wait()
+		cancelled := time.Now()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("got %v", err)
+		}
+		if d := time.Since(cancelled); d > 100*time.Millisecond {
+			t.Errorf("returned after %v", d)
+		}
+	})
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("page closed") }
+
+func TestExecBadStream(t *testing.T) {
+	huge := binary.BigEndian.AppendUint32([]byte{1, 0, 0, 0}, 1<<31)
+	for name, raw := range map[string][]byte{
+		"cut in a header": {1, 0, 0},
+		"cut in a text":   {1, 0, 0, 0, 0, 0, 0, 9, 'a'},
+		"unknown stream":  {7, 0, 0, 0, 0, 0, 0, 1, 'a'},
+		"not a frame":     []byte("OCI runtime"),
+		"Docker's error":  {3, 0, 0, 0, 0, 0, 0, 1, 'a'},
+		"huge frame":      huge,
+	} {
+		e := newEngine(t)
+		e.add("crowdsec", "1", func(p *proc) int { _, _ = p.conn.Write(raw); return 0 })
+		if err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"x"}, nil, nil, nil); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int { p.out(1, "text"); return 0 })
+	err := serve(t, e).Exec(t.Context(), "crowdsec", []string{"x"}, nil, brokenWriter{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "page closed") {
+		t.Errorf("a writer that fails: %v", err)
+	}
+}
