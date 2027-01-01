@@ -1,1 +1,0 @@
-export { CrowdSecLogo } from './CrowdSecLogo'

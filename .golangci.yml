@@ -1,0 +1,42 @@
+version: "2"
+linters:
+  enable: [bodyclose, contextcheck, cyclop, depguard, errorlint, forbidigo, funlen, gochecknoglobals, gochecknoinits, gosec, noctx, nolintlint, revive, sqlclosecheck, unparam]
+  settings:
+    cyclop: { max-complexity: 15 }
+    funlen: { lines: 60, statements: 45 }
+    nolintlint: { require-explanation: true, require-specific: true }
+    gosec:
+      excludes: [G304] # paths come from our own settings; the helper and config packages check them
+    forbidigo:
+      forbid:
+        - pattern: ^fmt\.Print
+          msg: use slog
+        - pattern: ^http\.DefaultClient$
+          msg: it has no timeout
+    depguard:
+      rules:
+        core:
+          files: ["**/core/**"]
+          deny:
+            - { pkg: net/http, desc: core knows nothing about HTTP }
+            - { pkg: os/exec, desc: go through the CrowdSec or Host port }
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/httpapi, desc: core does not import the API }
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/proxy, desc: core does not know proxies }
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/crowdsec, desc: core declares a small interface instead }
+        modules:
+          files: ["**/proxy/*/*.go", "!**/*_test.go"]
+          deny:
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/proxy/traefik, desc: modules never import each other }
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/proxy/caddyui, desc: modules never import each other }
+            - { pkg: github.com/hhftechnology/crowdsec-manager/internal/httpapi, desc: modules do not know the API }
+        api:
+          files: ["**/httpapi/*.go", "!**/*_test.go"]
+          deny:
+            - { pkg: os/exec, desc: handlers hold no logic }
+            - { pkg: os, desc: handlers hold no logic }
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [cyclop, funlen, gosec, noctx, forbidigo]
+formatters:
+  enable: [gofmt, goimports]
