@@ -47,6 +47,6 @@ make -f checks.mk check
 ```
 
 ## Branches
-`feat/<short-name>` into `v3`. `v3` into `main` happens once, as the release of v3.0, and needs the owner. The old code stays readable on `main` and `dev`.
+`feat/<short-name>` into `v3`. The owner merges `v3` into `dev` once, at the end, for v3.0. Nothing goes into `main` (owner, 1 January 2027). Until then the old code stays readable on `main` and `dev`, and after that on `main`.
 
 Commit messages say what changes for the user first: `Ban: show sites that are still waiting`.

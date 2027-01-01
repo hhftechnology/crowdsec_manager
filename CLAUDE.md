@@ -16,6 +16,7 @@ One small server that runs CrowdSec for people: many sites, many proxies, one UI
 - Report success before checking it.
 - Edit generated files, YADS components or a released migration.
 - Skip, retry or weaken a test. Push to `main`, `dev` or `v3`.
+- Open a pull request into anything but `v3`. The owner merges `v3` into `dev` at the end. Nothing goes into `main`.
 - Put a secret in code, logs, tests or error messages.
 
 ## Ask the owner first

@@ -6,7 +6,7 @@ Status: decided by the owner on 1 January 2027. Replaces [0009](0009-step-by-ste
 Only v3 is built, v2 gets no more releases, and v3 reads nothing from v2. So there is nothing that old code must keep running.
 
 ## Decision
-The branch `v3` begins with one commit that removes the old program. Everything after it is new. `main` and `dev` keep the old code to look things up. `v3` replaces `main` when v3.0 is released.
+The branch `v3` begins with one commit that removes the old program. Everything after it is new. `main` and `dev` keep the old code to look things up. At the end the owner merges `v3` into `dev`. Nothing goes into `main` (owner, 1 January 2027).
 
 ## Not chosen
 Replacing feature by feature beside the old code: needs a second app at `/legacy` and double checks. Fixing v2 first: work that is thrown away.

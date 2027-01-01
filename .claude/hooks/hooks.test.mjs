@@ -25,6 +25,18 @@ test('generated and copied files are protected', () => {
   for (const f of ['ui/src/parts/SiteSwitcher.tsx', 'internal/core/bans/bans.go', '/elsewhere/ui/src/styles/theme.css', 'internal/store/migrations/0009_new.sql']) assert.equal(run('guard-generated', write(f)).code, 0, f)
 })
 
+test('a migration that is on dev is never changed', () => {
+  const dir = project()
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: dir, stdio: 'pipe' })
+  const file = 'internal/store/migrations/0001_start.sql'
+  mkdirSync(path.join(dir, path.dirname(file)), { recursive: true })
+  writeFileSync(path.join(dir, file), 'select 1;\n')
+  git('add', '.'); git('commit', '-q', '-m', 'migration')
+  assert.equal(run('guard-generated', write(file), dir).code, 0, 'not released yet')
+  git('update-ref', 'refs/remotes/origin/dev', 'HEAD')
+  assert.equal(run('guard-generated', write(file), dir).code, 2, 'on dev')
+})
+
 test('YADS rules', () => {
   const bad = ['bg-red-500', 'text-white', 'border-t-gray-200', 'dark:bg-surface-border', 'dark:hover:text-content-subtle', 'font-medium', 'rounded-lg', 'uppercase', 'bg-gradient-to-r']
   for (const c of bad) {

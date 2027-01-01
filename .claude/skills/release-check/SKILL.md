@@ -7,7 +7,7 @@ description: Prepare a release and the report the owner reads. Use before every 
 
 Fill this in from real runs. A missing line counts as red.
 
-"Nightly run" is the workflow `nightly.yml` in the private repository `hhftechnology/crowdsec-manager-v3-handover`, until `v3` is on `main`. Start it by hand with `ref` set to the release commit; last night's run may be of an older one.
+"Nightly run" is the workflow `nightly.yml` in the private repository `hhftechnology/crowdsec-manager-v3-handover`, until that file is on the product's default branch. Start it by hand with `ref` set to the release commit; last night's run may be of an older one.
 
 | Check | Command or place |
 |---|---|
@@ -23,5 +23,5 @@ Fill this in from real runs. A missing line counts as red.
 
 Then
 1. Write the changelog for users: what is new, what they must do, what could surprise them.
-2. Open `v3` into `main` with the report at the top.
+2. Give the owner the report. The owner merges `v3` into `dev`. Never open a pull request into `main`.
 3. Wait for the owner. Do not merge, tag or publish.

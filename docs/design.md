@@ -359,7 +359,7 @@ A test is never skipped or weakened to get a pass. Known bugs get failing tests 
 ## 8. Automation
 
 - Flow: short branch → pull request into `v3` → all checks pass and an independent agent review → the owner merges (for now every pull request, 1 January 2027) → test image from `v3`.
-- **Release:** automation prepares the version, changelog and full test report and opens `v3` → `main`. **The owner approves.** Publishing, signing, SBOM, tags and notes then run on their own.
+- **Release:** automation prepares the version, changelog and full test report. **The owner approves and merges `v3` into `dev`; nothing goes into `main`.** Publishing, signing, SBOM, tags and notes then run on their own.
 - A failed post-publish check stops promotion to `latest` and alerts the owner; the previous digest stays current.
 - Changes to auth, the helper protocol, migrations, workflows or hooks also need the owner's approval before merging **(our call)**.
 - Tools run at pinned versions, actions pinned by commit, workflow permissions minimal.
@@ -403,7 +403,7 @@ docs/  plans/                 references and plans
 | SessionStart | `setup` | Check tool versions, install pinned tools, show current phase |
 | PreToolUse (edit) | `guard-generated` | Block edits to generated code, `theme.css`, copied YADS components |
 | PreToolUse (edit) | `guard-yads` | Block forbidden classes and colours in `ui/` |
-| PreToolUse (shell) | `guard-git` | Block pushes to `main`/`dev`, force pushes, `--no-verify` |
+| PreToolUse (shell) | `guard-git` | Block pushes to `main`/`dev`/`v3`, force pushes, `--no-verify` |
 | PostToolUse (edit) | `check-go` | Format, vet and lint the changed package |
 | PostToolUse (edit) | `check-ui` | Type-check and lint the changed file |
 | Stop | `gate` | Refuse to finish while checks for changed areas fail; gives up after 3 tries and reports |

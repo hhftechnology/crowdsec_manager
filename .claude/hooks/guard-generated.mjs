@@ -14,5 +14,5 @@ for (const [pattern, fix] of sources) {
   if (fix) block(`${file} is generated or copied. ${fix}`)
   // A released migration must never change: people already ran it.
   const { git } = await import('./lib.mjs')
-  if (git('ls-tree', 'origin/main', '--', file)) block(`${file} is already released. Add a new migration instead.`)
+  if (git('ls-tree', 'origin/dev', '--', file)) block(`${file} is already released. Add a new migration instead.`)
 }

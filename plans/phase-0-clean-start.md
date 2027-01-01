@@ -46,7 +46,7 @@
 ### Task 3: the nightly lab
 **Files:** in the product repository `test/containers/go.mod`, `test/containers/crowdsec_test.go`. In the private handover repository `.github/workflows/nightly.yml`.
 
-**Why two repositories:** GitHub starts `schedule` and `workflow_dispatch` only when the workflow file is on the default branch ([GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). In the product repository that is `main`, which nobody touches, so a file on `v3` would never start. The handover repository runs it against `v3` instead. The product is public, so this needs no secret. It uses the private Actions minutes of the owner. When `v3` replaces `main`, the file moves to the product repository.
+**Why two repositories:** GitHub starts `schedule` and `workflow_dispatch` only when the workflow file is on the default branch ([GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). In the product repository that is `main`, which nobody touches, so a file on `v3` would never start. The handover repository runs it against `v3` instead. The product is public, so this needs no secret. It uses the private Actions minutes of the owner. The file moves to the product only if the owner makes a branch that holds v3 the default branch there.
 
 - [ ] `TestCrowdSecBansAndUnbans`, on the newest and the previous minor release: start the container, `cscli decisions add`, see it in `decisions list`, delete it, gone.
 - [ ] First pull request, into `v3` of the product: the test, and any bundle or plan file that changed in the handover repository since. The owner merges it.

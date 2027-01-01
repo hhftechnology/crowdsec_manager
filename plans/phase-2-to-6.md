@@ -39,7 +39,7 @@ First-run steps, ready-made files for all [setups](../docs/setups.md), Unraid te
 ## Phase 6: phone app, then v3.0
 Its own brainstorm and design first. It uses the same API and learns from it what each site can do.
 
-When `v3` goes into `main`, `nightly.yml` moves from the handover repository into the product ([why](phase-0-clean-start.md)).
+The owner merges `v3` into `dev`; nothing goes into `main`. If the owner then makes `dev` the default branch, `nightly.yml` moves from the handover repository into the product ([why](phase-0-clean-start.md)).
 
 **Done when** it covers what the API offers, the stores accept it, and the owner approves v3.0.
 
