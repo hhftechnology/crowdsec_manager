@@ -54,6 +54,9 @@ func serve(ctx context.Context, l net.Listener, h http.Handler) error {
 	case err != nil:
 		err = fmt.Errorf("stop the server on %s: %w", l.Addr(), err)
 	}
-	<-stopped // always http.ErrServerClosed here
+	// Anything else means that accepting failed at the moment ctx ended.
+	if served := <-stopped; !errors.Is(served, http.ErrServerClosed) {
+		err = errors.Join(err, fmt.Errorf("serve on %s: %w", l.Addr(), served))
+	}
 	return err
 }
