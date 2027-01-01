@@ -57,6 +57,9 @@ func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
 			continue
 		}
 		link, err := c.isLink(ctx, b, next)
+		if errors.Is(err, host.ErrNotFound) {
+			err = fmt.Errorf("%s: %w", next, host.ErrNotFound) // Docker does not say what is missing
+		}
 		if errors.Is(err, host.ErrNotFound) && len(todo) == 0 {
 			return place{next, at.owners}, err
 		}

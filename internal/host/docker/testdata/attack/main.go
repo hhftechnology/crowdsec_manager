@@ -1,4 +1,5 @@
 // Command attack is user 1000 inside a container, who owns /data and wants to change /etc/crowdsec.
+// For "share" it is user 2000, who may change /data/conf too and wants to change a file of user 1000.
 // The tests of WriteFile run it. It ends by itself after 25 seconds.
 package main
 
@@ -41,6 +42,16 @@ func main() {
 		until(target+temp, true)
 		_ = os.Remove(folder)
 		_ = os.Rename("/data/old", folder)
+	case "share": // a link in place of the new file, once it is ready for the text
+		for time.Now().Before(end) {
+			found, _ := filepath.Glob(folder + temp)
+			for _, name := range found {
+				if at, err := os.Lstat(name); err == nil && at.Mode() == 0o600 {
+					_ = os.Remove(name)
+					_ = os.Symlink("/home/key", name)
+				}
+			}
+		}
 	case "plant": // a link at the name that a command is about to use
 		for time.Now().Before(end) {
 			lines, _ := filepath.Glob("/proc/[0-9]*/cmdline")

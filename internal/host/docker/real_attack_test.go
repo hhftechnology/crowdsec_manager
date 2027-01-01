@@ -89,6 +89,44 @@ func TestRealAttacks(t *testing.T) {
 	}
 }
 
+// User 2000 may change the folder of user 1000's file, and must not reach another file of user 1000.
+func TestRealSharedFolder(t *testing.T) {
+	c := realClient(t)
+	box := victim(t, attackProgram(t))
+	asRoot(t, box, "cp", "/etc/alpine-release", "/home/key")
+	asRoot(t, box, "chown", "1000:1000", "/home/key")
+	asRoot(t, box, "chmod", "600", "/home/key")
+	asRoot(t, box, "chown", "1000:2000", "/data/conf")
+	asRoot(t, box, "chmod", "775", "/data/conf")
+	if out, err := exec.Command("docker", "exec", "-d", "-u", "2000:2000", box, "attack", "share").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	<-time.After(300 * time.Millisecond) // the attacker gets ready
+	for range 3 {
+		err := c.WriteFile(t.Context(), box, wanted, []byte("from manager"), 0o640)
+		if !errors.Is(err, host.ErrNotAllowed) {
+			t.Errorf("write: %v", err)
+		}
+		t.Log(err)
+	}
+	if got := asRoot(t, box, "stat", "-c", "%a", "/home/key"); got != "600" {
+		t.Errorf("the mode of the private file is now %s", got)
+	}
+	asRoot(t, box, "cmp", "/home/key", "/etc/alpine-release")
+
+	// Root's file there stays writable, and so does the user's once the folder is theirs alone.
+	asRoot(t, box, "chown", "0:0", wanted)
+	if err := c.WriteFile(t.Context(), box, wanted, []byte("root's"), 0o644); err != nil {
+		t.Errorf("root's file in a shared folder: %v", err)
+	}
+	asRoot(t, box, "chown", "1000:1000", wanted)
+	asRoot(t, box, "chmod", "755", "/data/conf")
+	if err := c.WriteFile(t.Context(), box, wanted, []byte("new"), 0o644); err != nil {
+		t.Errorf("after the right was taken away: %v", err)
+	}
+	asRoot(t, box, "cmp", "/home/key", "/etc/alpine-release")
+}
+
 // Links that were there before, so there is no race to win.
 func TestRealFixedLinks(t *testing.T) {
 	program := attackProgram(t)

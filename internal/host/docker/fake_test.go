@@ -299,7 +299,7 @@ func (e *engine) coreutils(p *proc) int {
 	folder := files[path.Dir(last)]
 	allowed := folder != nil && (p.User == "0" || p.User == fmt.Sprintf("%d:%d", folder.uid, folder.gid))
 	cmd := strings.Join(p.Cmd[:len(p.Cmd)-1], " ")
-	if strings.HasPrefix(cmd, "stat -c %u %f --") {
+	if strings.HasPrefix(cmd, "stat -c %u %g %f --") {
 		return e.stat(p, p.Cmd[4:])
 	}
 	if cmd == "sync --" {
@@ -357,7 +357,7 @@ func (e *engine) stat(p *proc, names []string) int {
 		} else if f.link != "" {
 			kind = 0xa000
 		}
-		p.out(1, fmt.Sprintf("%d %x\n", f.uid, kind|f.mode))
+		p.out(1, fmt.Sprintf("%d %d %x\n", f.uid, f.gid, kind|f.mode))
 	}
 	return 0
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
@@ -38,6 +39,9 @@ func TestReadFile(t *testing.T) {
 		if _, err := c.ReadFile(t.Context(), "crowdsec", p); !errors.Is(err, host.ErrNotFound) {
 			t.Errorf("%s: %v", p, err)
 		}
+	}
+	if _, err := c.ReadFile(t.Context(), "crowdsec", "/etc/gone/deep/f"); !errors.Is(err, host.ErrNotFound) || !strings.Contains(err.Error(), ": /etc/gone: not found") {
+		t.Errorf("the error does not say what is missing: %v", err)
 	}
 	// Docker drops ".." before it follows links, so it would read another file than the container does.
 	for _, p := range []string{"/etc/alias/../full", "/..", "/etc/.."} {

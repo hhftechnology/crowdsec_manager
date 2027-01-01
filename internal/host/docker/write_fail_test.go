@@ -89,18 +89,34 @@ func TestWriteFileSyncs(t *testing.T) {
 	}
 }
 
+// The owner may be unable to get into a folder of root. Then root brings the text to the disk.
+func TestWriteFileRootSyncs(t *testing.T) {
+	e := newEngine(t)
+	b := e.add("crowdsec", "1", nil)
+	b.files["/etc/f"] = &file{data: []byte("old"), uid: 1000, gid: 1000}
+	b.run = func(p *proc) int {
+		if p.Cmd[0] == "sync" && p.User != "0" {
+			return 1
+		}
+		return e.coreutils(p)
+	}
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
 // A command that hangs must not make the cleanup last longer than its own limit.
 func TestWriteFileCleanUpHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEngine(t)
 		b := e.add("crowdsec", "1", nil)
+		tries := 0
 		b.run = func(p *proc) int {
 			switch p.Cmd[0] {
 			case "mv":
 				return 1
-			case "rm":
-				<-time.After(time.Second)
-				if p.Cmd[1] == "-f" {
+			case "rm": // refused at first, and then it hangs
+				if tries++; tries > 1 {
 					_, _ = io.Copy(io.Discard, p.in)
 				}
 				return 1
@@ -111,7 +127,7 @@ func TestWriteFileCleanUpHangs(t *testing.T) {
 		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
 			t.Error("no error")
 		}
-		if d := time.Since(start); d > 5500*time.Millisecond {
+		if d := time.Since(start); d > 5100*time.Millisecond {
 			t.Errorf("returned after %v", d)
 		}
 	})

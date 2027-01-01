@@ -106,7 +106,7 @@ func TestRealGroupOfFolder(t *testing.T) {
 	asRoot(t, box, "touch", "/srv/f")
 	asRoot(t, box, "chown", "1000:1000", "/srv/f")
 	asRoot(t, box, "chown", "1000:2000", "/srv")
-	asRoot(t, box, "chmod", "2775", "/srv")
+	asRoot(t, box, "chmod", "2755", "/srv")
 	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +152,7 @@ func TestRealSwappedForLink(t *testing.T) {
 			for range 5 {
 				box := start(t, "alpine", "sleep", "300")
 				asRoot(t, box, "mkdir", "-p", "/data/conf", "/etc/crowdsec")
+				asRoot(t, box, "chmod", "755", "/data", "/data/conf", "/etc/crowdsec") // whatever umask Docker has
 				for p, text := range map[string]string{"/data/conf/config.yaml": "mine", "/etc/crowdsec/config.yaml": "root's"} {
 					if err := c.WriteFile(t.Context(), box, p, []byte(text), 0o600); err != nil {
 						t.Fatal(err)

@@ -84,7 +84,14 @@ func TestWriteFileUser(t *testing.T) {
 		"folder of a third user":          {map[string]*file{"/data": own(2000, 0o755)}, 1000, ""},
 		"root's folder, open to a group":  {map[string]*file{"/data": own(0, 0o775)}, 1000, ""},
 		"root's folder, open to everyone": {map[string]*file{"/data": own(0, 0o757)}, 1000, ""},
-		"a folder higher up is a user's":  {map[string]*file{"/": own(1000, 0o755), "/data": own(0, 0o755)}, 1000, ""},
+		"a folder higher up is a user's":  {map[string]*file{"/": own(1000, 0o755), "/data": own(1000, 0o755)}, 1000, "1000:1000"},
+		"higher up is a third user's":     {map[string]*file{"/": own(2000, 0o755), "/data": own(1000, 0o755)}, 1000, ""},
+		"shared with another group":       {map[string]*file{"/data": {dir: true, uid: 1000, gid: 2000, mode: 0o775}}, 1000, ""},
+		"open to the user's own group":    {map[string]*file{"/data": own(1000, 0o775)}, 1000, "1000:1000"},
+		"open to everyone":                {map[string]*file{"/data": own(1000, 0o777)}, 1000, ""},
+		"below a folder like /tmp":        {map[string]*file{"/": own(0, 0o1777), "/data": own(1000, 0o755)}, 1000, "1000:1000"},
+		"in a folder like /tmp":           {map[string]*file{"/data": own(0, 0o1777)}, 1000, ""},
+		"root's in a shared folder":       {map[string]*file{"/data": {dir: true, uid: 1000, gid: 2000, mode: 0o775}}, 0, "0"},
 	} {
 		e := newEngine(t)
 		b := e.add("crowdsec", "1", nil)
@@ -98,7 +105,7 @@ func TestWriteFileUser(t *testing.T) {
 			if d := time.Since(start); d > 2*time.Second {
 				t.Errorf("%s: refused only after %v, though there was nothing to clean up", name, d)
 			}
-			if !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "same owner") || slices.Contains(usersOf(e), "0") {
+			if !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "take that right away") || usersOf(e) != nil {
 				t.Errorf("%s: %v, as %q", name, err, usersOf(e))
 			}
 			b.only(t, map[string]string{"/data/f": "old"})

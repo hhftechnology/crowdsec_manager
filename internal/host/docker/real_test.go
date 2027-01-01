@@ -49,12 +49,23 @@ func output(t *testing.T, c *Client, target string, argv ...string) string {
 	return strings.TrimSpace(out.String())
 }
 
+// plainFolders makes folders that only their owner can change. With a Docker that was started with
+// umask 0, mkdir leaves them open to everyone, and WriteFile rightly refuses a user's file there.
+type plainFolders struct{ *Client }
+
+func (p plainFolders) Exec(ctx context.Context, target string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if argv[0] == "mkdir" {
+		argv = append([]string{"mkdir", "-m", "755"}, argv[1:]...)
+	}
+	return p.Client.Exec(ctx, target, argv, stdin, stdout, stderr)
+}
+
 // Every host must behave the same; root owns the folder here.
 func TestRealHost(t *testing.T) {
 	c := realClient(t)
 	box := start(t, "alpine", "sleep", "600")
-	output(t, c, box, "mkdir", "/srv/host")
-	hosttest.Run(t, c, box, "/srv/host")
+	output(t, c, box, "mkdir", "-m", "755", "/srv/host")
+	hosttest.Run(t, plainFolders{c}, box, "/srv/host")
 }
 
 func TestRealExec(t *testing.T) {

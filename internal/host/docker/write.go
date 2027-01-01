@@ -22,8 +22,10 @@ import (
 // The new text goes beside the file first and is then moved over it. For that the container must run
 // and have mkdir, rmdir, touch, chgrp, chmod, tee, sync, mv -T, rm and stat. Without a sync that
 // takes a file, the error is host.ErrNotDurable. These are host.ErrNotAllowed: a file that is mounted
-// by itself, since nothing can be moved over a mount; a file on a tmpfs, which Docker does not see;
-// and a path through a link that belongs neither to root nor to the owner of the file.
+// by itself, since nothing can be moved over a mount; a file right in a tmpfs, which Docker does not
+// see; a path through a link that belongs neither to root nor to the owner of the file; and a file of
+// a user other than root, if a third user can change its folder or one above it. A folder below a
+// tmpfs is host.ErrNotFound.
 //
 // If Docker or the container hangs for more than 5 seconds during the move, the error does not say
 // which file is there: it can be the new one. If the container, Docker or this program stops in the
@@ -38,7 +40,8 @@ import (
 // "<name>.csm-<random>". The link lets them choose the folder, but not the name or the text. They
 // get no file of their own there, unless they swap in the very instant of the move. Only a folder
 // that is root's alone, like all above it, rules this out. It can't happen to an existing file of a
-// user: there we work with that user's rights, or nobody else can change the folder.
+// user: there we work with that user's rights, or as root where nobody else can change a folder. We
+// take a group with the number of that user for theirs alone, and do not look who is in it.
 func (c *Client) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
 	if err := c.writeFile(ctx, target, path, data, mode); err != nil {
 		return fmt.Errorf("write %s in %s: %w", path, target, err)
@@ -104,11 +107,15 @@ func (w *write) run(ctx context.Context, head *tar.Header, data []byte) error {
 		return err
 	}
 	late := context.WithoutCancel(ctx)
+	var err error
+	if w.user, err = w.chooseUser(late); err != nil {
+		return err
+	}
 	send := w.sendAsRoot
-	if w.user = w.chooseUser(late); w.user != "0" {
+	if w.user != "0" {
 		send = w.sendAsOwner
 	}
-	err := send(ctx, head, data)
+	err = send(ctx, head, data)
 	var notDurable error
 	if err == nil {
 		notDurable = w.syncFile(late)
@@ -145,35 +152,63 @@ func (w *write) syncFile(ctx context.Context) error {
 
 // chooseUser says who works in the folder. Root may do it if the file is root's, or new and then
 // root's too: whatever path it ends up at, nobody is given a file. For the file of somebody else,
-// root would be dangerous: that user can swap the folder for a link to one of root's, and would then
-// own a file there. So it is root only where nobody else can swap a folder, and else the owner.
-func (w *write) chooseUser(ctx context.Context) string {
-	if w.owner == "0" || w.foldersAreRoots(ctx) {
-		return "0"
+// root would be dangerous: who can swap the folder for a link to one of root's would then own a file
+// there. So it is root only where nobody else can change a folder, and else the owner.
+//
+// The owner is no better off in a folder that a third user can change. That user could put a link
+// where we are about to write, and make the owner's own rights overwrite another file of the owner.
+// A private folder inside would not help, since it can be renamed away between two commands.
+func (w *write) chooseUser(ctx context.Context) (string, error) {
+	if w.owner == "0" {
+		return "0", nil
 	}
-	return w.owner
-}
-
-// foldersAreRoots says whether every folder down to the file is a real one, owned by root and
-// writable only by root. If in doubt, it says no.
-func (w *write) foldersAreRoots(ctx context.Context) bool {
-	argv := []string{"stat", "-c", "%u %f", "--", "/"}
+	argv := []string{"stat", "-c", "%u %g %f", "--", "/"}
 	for i, r := range w.path {
 		if r == '/' && i > 0 {
 			argv = append(argv, w.path[:i])
 		}
 	}
+	folders := argv[4:]
 	out := &tail{}
 	if err := w.pipe(ctx, helperTime, "0", nil, out, argv...); err != nil {
-		return false
+		return "", fmt.Errorf("check who may change the folder: %w", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out.kept)), "\n")
-	for _, line := range lines {
-		uid, hex, _ := strings.Cut(line, " ")
-		mode, err := strconv.ParseUint(hex, 16, 32)
-		if err != nil || uid != "0" || mode&0xf000 != 0x4000 || mode&0o022 != 0 {
-			return false
+	if len(lines) != len(folders) {
+		return "", errors.New("check who may change the folder: stat gave no clear answer")
+	}
+	user := "0"
+	for i, line := range lines {
+		rootOnly, err := w.safeFolder(line, i == len(lines)-1)
+		if err != nil {
+			return "", fmt.Errorf("folder %s %w", folders[i], err)
+		}
+		if !rootOnly {
+			user = w.owner
 		}
 	}
-	return len(lines) == len(argv)-4
+	return user, nil
+}
+
+// safeFolder reads a line of stat about a folder on the way to the file, or the last one, which
+// holds it. It returns an error when anybody but root and the owner of the file can change it.
+func (w *write) safeFolder(line string, last bool) (rootOnly bool, err error) {
+	var uid, gid, mode int
+	if _, err := fmt.Sscanf(line, "%d %d %x", &uid, &gid, &mode); err != nil || mode&0xf000 != 0x4000 {
+		return false, fmt.Errorf("changed while we looked: %w", host.ErrNotAllowed)
+	}
+	owner, _, _ := strings.Cut(w.owner, ":")
+	writers := mode & 0o022
+	if mode&0o1000 != 0 && !last {
+		writers = 0 // as in /tmp: others can add names, but not replace the folder we go through
+	}
+	rootOnly = uid == 0 && writers == 0
+	if strconv.Itoa(gid) == owner {
+		writers &^= 0o020 // the group each user has alone, by convention of the same number
+	}
+	if writers != 0 || uid != 0 && strconv.Itoa(uid) != owner {
+		return false, fmt.Errorf("belongs to user %d and group %d with mode %o, so others than root and user %s can change it; take that right away first: %w",
+			uid, gid, mode&0o7777, owner, host.ErrNotAllowed)
+	}
+	return rootOnly, nil
 }
