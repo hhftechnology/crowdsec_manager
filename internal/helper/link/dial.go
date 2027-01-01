@@ -52,14 +52,14 @@ func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (
 		now = cfg.Time
 	}
 	if now().After(bad.Cert.NotAfter) {
-		refused := fmt.Errorf("%w; is the clock of this machine right? It says %s", err, now().Format(time.DateOnly))
+		clock := "is the clock of this machine right? It says " + now().Format(time.DateOnly)
 		if manager.User != nil {
-			return nil, refused
+			return nil, fmt.Errorf("%w; %s", err, clock)
 		}
 		proxy = func(r *http.Request) (*url.URL, error) { // asked again after each redirect
 			p, err := http.ProxyFromEnvironment(r)
 			if err == nil && p != nil && p.User != nil {
-				return nil, refused
+				return nil, fmt.Errorf("the certificate of the system proxy or the manager has expired; %s", clock)
 			}
 			return p, err
 		}

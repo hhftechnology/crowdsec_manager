@@ -31,7 +31,8 @@ const (
 // ErrWrongKey means the other side is not the one we paired with.
 var ErrWrongKey = errors.New("the other side has a different key than when it was paired")
 
-// Serve answers the manager's requests on c until the connection ends or ctx is done.
+// Serve answers the manager's requests on c until the connection ends or ctx is done. It closes c.
+// The error is nil if both sides had agreed on encryption and the connection ended later by itself.
 func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25519.PublicKey, h http.Handler) error {
 	cfg, err := config(own, manager)
 	if err != nil {
@@ -41,9 +42,13 @@ func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25
 	if err := handshake(ctx, tc); err != nil {
 		return err
 	}
+	return serve(ctx, tc, h)
+}
+
+func serve(ctx context.Context, c net.Conn, h http.Handler) error {
 	var p http.Protocols
 	p.SetHTTP2(true)
-	l := &single{conn: tc, closed: make(chan struct{})}
+	l := &single{conn: c, closed: make(chan struct{})}
 	s := &http.Server{
 		Handler: h, Protocols: &p, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: maxHeader,
 		HTTP2: http2(15 * time.Second),
@@ -53,6 +58,7 @@ func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25
 			}
 		},
 	}
+	defer func() { _ = c.Close() }() // a stop before s.Serve has taken the connection would leave it open
 	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
 	defer stop()
 	_ = s.Serve(l) // always ends with an error; the connection is over
@@ -60,6 +66,7 @@ func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25
 }
 
 // Client returns the manager's side of c. idle is how long a silent line may last before it is checked.
+// It can succeed although the helper then refuses our key, because TLS 1.3 reports that later: the first request fails.
 func Client(ctx context.Context, c net.Conn, own ed25519.PrivateKey, helper ed25519.PublicKey, idle time.Duration) (*http.ClientConn, error) {
 	cfg, err := config(own, helper)
 	if err != nil {

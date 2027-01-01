@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/helper/link"
@@ -78,7 +79,11 @@ func routes(stopped chan struct{}) http.Handler {
 		_, _ = io.Copy(w, r.Body)
 		w.Header().Set("Exit", "3")
 	})
-	m.HandleFunc("/wait", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done(); stopped <- struct{}{} })
+	m.HandleFunc("/wait", func(_ http.ResponseWriter, r *http.Request) {
+		stopped <- struct{}{} // started
+		<-r.Context().Done()
+		stopped <- struct{}{}
+	})
 	m.HandleFunc("/endless", func(w http.ResponseWriter, _ *http.Request) {
 		b := make([]byte, 32<<10)
 		for {
@@ -119,17 +124,52 @@ func TestCancelReachesTheHelper(t *testing.T) {
 	t.Parallel()
 	stopped := make(chan struct{}, 1)
 	s := connect(t, routes(stopped), false)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	go func() { <-stopped; cancel() }() // only once the helper has started
 	if r, err := send(ctx, t, s.client, "/wait", nil); err == nil {
 		_ = r.Body.Close()
-		t.Fatal("no error after the time was up")
+		t.Fatal("no error after cancelling")
 	}
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the helper keeps working for nobody")
 	}
+}
+
+func TestAtMost32AtOnce(t *testing.T) {
+	t.Parallel()
+	started, release := make(chan struct{}, 40), make(chan struct{})
+	s := connect(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { started <- struct{}{}; <-release }), false)
+	var wg sync.WaitGroup
+	// The limit arrives with the first answer. Requests sent before that are refused and have to be sent again.
+	go func() { <-started; release <- struct{}{} }()
+	if r, err := send(t.Context(), t, s.client, "/", nil); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = r.Body.Close()
+	}
+	for range 40 {
+		wg.Go(func() {
+			r, err := send(t.Context(), t, s.client, "/", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = r.Body.Close()
+		})
+	}
+	for range 32 {
+		<-started
+	}
+	select {
+	case <-started:
+		t.Error("the helper works on a 33rd request")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
 }
 
 func TestSlowReadersCostLittleAndBlockNobody(t *testing.T) {
@@ -180,6 +220,64 @@ func TestDeadLineIsNoticed(t *testing.T) {
 	}
 }
 
+// forward passes bytes on. On a dead line they vanish, and nobody hears that the other end closed.
+func forward(from, to net.Conn, dead *atomic.Bool) {
+	b := make([]byte, 64<<10)
+	for {
+		n, err := from.Read(b)
+		if err != nil {
+			if !dead.Load() {
+				_ = to.Close()
+			}
+			return
+		}
+		if !dead.Load() {
+			_, _ = to.Write(b[:n])
+		}
+	}
+}
+
+// Each side notices by itself: a ping after 15 s of silence, 10 s to answer.
+func TestBothSidesNoticeADeadLine(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		mPub, mKey, _ := ed25519.GenerateKey(nil)
+		hPub, hKey, _ := ed25519.GenerateKey(nil)
+		var dead atomic.Bool
+		a, x := net.Pipe()
+		y, b := net.Pipe()
+		go forward(x, y, &dead)
+		go forward(y, x, &dead)
+		helper := make(chan time.Time, 1)
+		go func() {
+			_ = link.Serve(t.Context(), a, hKey, mPub, routes(nil))
+			helper <- time.Now()
+		}()
+		c, err := link.Client(t.Context(), b, mKey, hPub, 15*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := send(t.Context(), t, c, "/echo", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Body.Close()
+		synctest.Wait()
+		dead.Store(true)
+		start := time.Now()
+		if r, err := send(t.Context(), t, c, "/echo", nil); err == nil {
+			_ = r.Body.Close()
+			t.Error("an answer over a dead line")
+		}
+		if d := time.Since(start); d < 15*time.Second || d > 26*time.Second {
+			t.Errorf("the manager noticed after %v", d)
+		}
+		if d := (<-helper).Sub(start); d < 15*time.Second || d > 26*time.Second {
+			t.Errorf("the helper noticed after %v", d)
+		}
+	})
+}
+
 func TestWrongKeyIsRefused(t *testing.T) {
 	t.Parallel()
 	s := connect(t, routes(nil), true)
@@ -196,7 +294,10 @@ func TestStopEndsIt(t *testing.T) {
 	s := connect(t, routes(nil), false)
 	s.stop()
 	select {
-	case <-s.ended:
+	case err := <-s.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ended with %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("still running after stop")
 	}

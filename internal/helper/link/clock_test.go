@@ -164,6 +164,23 @@ func TestClientKeepsToItsContext(t *testing.T) {
 	})
 }
 
+// A stop in the moment between agreeing on encryption and serving must not leave the connection open.
+func TestStopBeforeServing(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 5000 {
+		a, b := net.Pipe()
+		if err := serve(ctx, a, http.NotFoundHandler()); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		_ = b.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := io.Copy(io.Discard, b); err != nil {
+			t.Fatal("the connection is still open:", err)
+		}
+	}
+}
+
 func TestSameKeyOnBothEnds(t *testing.T) {
 	t.Parallel()
 	pub, key, _ := ed25519.GenerateKey(nil)
