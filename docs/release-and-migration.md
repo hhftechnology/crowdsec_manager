@@ -13,6 +13,8 @@ flowchart LR
 ## From v2.4.1 or the independent image
 v3 is a fresh install. It does not read v2 data.
 
+The `:independent` tag retires with v3. Once v3 is released, people on it change the image to `hhftechnology/crowdsec-manager:latest`. Before that, `latest` is still v2 for Pangolin, so they stay where they are.
+
 1. Stop the old manager. CrowdSec and the proxies keep running and keep blocking.
 2. Start v3 with its own **new** data folder. If it finds a v2 database there, it stops and says so, and changes nothing.
 3. The log shows a one-time code. Open the page, enter it, create the admin.

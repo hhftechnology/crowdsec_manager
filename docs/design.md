@@ -314,7 +314,7 @@ New where it measurably helps, standard library first:
 - **Wizard:** login → detect → confirm setup and proxy → test the CrowdSec connection → connect the bouncer → summary of what works and what needs setup.
 - **Ready-made files**, generated from one template and tested in CI: independent; Pangolin with and without tunnels; each proxy; Unraid template XML; systemd helper.
 - Images keep today's names (owner): `hhftechnology/crowdsec-manager` on Docker Hub and `ghcr.io/hhftechnology/crowdsec_manager` on GitHub. For amd64 and arm64. `PUID`/`PGID` supported; runs without root where the socket's group allows it. Docs cover using a restricted Docker socket proxy.
-- The `:independent` tag ends with v3: the one image replaces it.
+- The `:independent` tag retires with v3 (owner): the one image replaces it, as `latest`. The README says so.
 
 ## 7. Testing
 

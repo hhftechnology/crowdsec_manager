@@ -12,4 +12,4 @@ One image. At the first start it finds out, or asks, how the server is set up: i
 Keep two images (double work, already drifting). One image per proxy (many builds, users pick wrong).
 
 ## What follows
-Detection must be honest and overridable. The `:independent` tag becomes an alias in phase 5.
+Detection must be honest and overridable. The `:independent` tag retires with v3: it is not published again and does not become an alias (owner, 1 January 2027). The README tells people on it what to use instead.
