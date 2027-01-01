@@ -75,7 +75,7 @@ func onlyPrivate(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("check Docker address: %w", err)
 	}
-	if ip := ap.Addr().Unmap(); !private(ip) {
+	if ip := ap.Addr().Unmap().WithZone(""); !private(ip) {
 		return fmt.Errorf("%s is not a private address, Docker is only used on those: %w", ip, host.ErrNotAllowed)
 	}
 	return nil

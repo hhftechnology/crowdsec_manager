@@ -201,6 +201,39 @@ func TestExecResetOverTCP(t *testing.T) {
 	}
 }
 
+// slowWriter gives the reset time to arrive while output is still on its way.
+type slowWriter struct{ strings.Builder }
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	<-time.After(time.Millisecond)
+	return w.Builder.Write(p)
+}
+
+// The system reports a reset once. If the writing side gets it, the reading side sees a plain end.
+func TestExecUnreadInputOverTCP(t *testing.T) {
+	const frames = 20
+	part := strings.Repeat("x", 100)
+	e := newEngine(t)
+	e.add("crowdsec", "1", func(p *proc) int {
+		_, _ = io.ReadFull(p.in, make([]byte, 10))
+		for range frames {
+			p.out(1, part)
+		}
+		return 0
+	})
+	c := serveTCP(t, e)
+	for range 20 {
+		var out slowWriter
+		err := c.Exec(t.Context(), "crowdsec", []string{"head"}, bytes.NewReader(make([]byte, 8<<20)), &out, nil)
+		if err == nil && out.Len() != frames*len(part) {
+			t.Fatalf("no error, but only %d of %d bytes", out.Len(), frames*len(part))
+		}
+		if err != nil && !strings.Contains(err.Error(), "incomplete") {
+			t.Fatalf("got %v", err)
+		}
+	}
+}
+
 type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("disk gone") }

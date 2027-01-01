@@ -52,7 +52,7 @@ func TestOnlyPrivateAddresses(t *testing.T) {
 		"100.63.255.255:2375": false, "100.128.0.0:2375": false,
 		// Link-local, and the addresses where clouds give out keys.
 		"169.254.1.1:2375": false, "169.254.169.254:80": false, "[fe80::1%eth0]:2375": false,
-		"100.100.100.200:80": false, "[::ffff:100.100.100.200]:80": false, "[fd00:ec2::254]:80": false, "[fd20:ce::254]:80": false,
+		"100.100.100.200:80": false, "[::ffff:100.100.100.200]:80": false, "[fd00:ec2::254]:80": false, "[fd20:ce::254]:80": false, "[fd00:ec2::254%lo]:80": false,
 	} {
 		err := onlyPrivate("tcp", addr, nil)
 		if (err == nil) != ok {
@@ -154,10 +154,11 @@ func TestNamesAreEscaped(t *testing.T) {
 	e := newEngine(t)
 	e.add("a/b?c=d", "1", nil)
 	c := serve(t, e)
-	_, _ = c.ReadFile(t.Context(), "a/b?c=d", "/etc/x&path=/y z")
+	_, _ = c.ReadFile(t.Context(), "a/b?c=d", "/etc/x&path=y z")
 	want := []string{
 		"GET /v1.44/containers/a%2Fb%3Fc=d/json",
-		"GET /v1.44/containers/1/archive?path=%2Fetc%2Fx%26path%3D%2Fy+z",
+		"HEAD /v1.44/containers/1/archive?path=%2Fetc",
+		"HEAD /v1.44/containers/1/archive?path=%2Fetc%2Fx%26path%3Dy+z",
 	}
 	if got := e.seen(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)

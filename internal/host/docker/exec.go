@@ -37,7 +37,7 @@ const (
 // A Write of the caller's stdout or stderr that blocks for ever holds Exec, also after ctx ended.
 //
 // When a command leaves input unread, Docker resets the connection. Over tcp that can lose output
-// that was on its way, so there it is an error, even if the command itself did well.
+// that was on its way, so there a reset is an error, even if the command itself did well.
 func (c *Client) Exec(ctx context.Context, target string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	b, err := c.find(ctx, target)
 	if err == nil {
@@ -121,11 +121,21 @@ func (c *Client) attach(ctx context.Context, id string, stdin io.Reader, stdout,
 	out := &frames{r: bufio.NewReader(conn), resetIsEnd: c.network == "unix"}
 	outErr := split(out, stdout, stderr)
 	_ = conn.Close() // ends a Write that waits for a command that no longer reads
-	if err := await(ctx, fed); err != nil {
+	switch err := await(ctx, fed); {
+	case errors.Is(err, errUnread):
+		// The system reports a reset only once. The writing side got it, so the end that the
+		// reading side saw is no proof that the output is whole.
+		if outErr == nil && !out.resetIsEnd {
+			return fmt.Errorf("read output: it may be incomplete: %w", err)
+		}
+	case err != nil:
 		return err // the command got half its input, however well it ended
 	}
 	return outErr
 }
+
+// errUnread says that the other side reset the connection while there was still input to send.
+var errUnread = errors.New("the command did not read all its input")
 
 // await returns the error of stdin, or nil when a Read hangs.
 func await(ctx context.Context, fed <-chan error) error {
@@ -155,13 +165,16 @@ type duplex interface {
 }
 
 // feed copies stdin and then closes our half, which is the command's end of input.
-// It returns an error only when stdin itself failed.
+// It returns the error of stdin, or errUnread.
 func feed(conn duplex, stdin io.Reader) error {
 	src := &source{r: stdin}
 	_, err := io.Copy(conn, src)
 	if src.err != nil {
 		_ = conn.Close() // what was sent is not all of it, so it must not count as success
 		return fmt.Errorf("read input for the command: %w", src.err)
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return errUnread
 	}
 	if err == nil {
 		_ = conn.CloseWrite() // fails only when the command is already gone
