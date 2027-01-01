@@ -17,6 +17,7 @@ One small server that runs CrowdSec for people: many sites, many proxies, one UI
 - Edit generated files, YADS components or a released migration.
 - Skip, retry or weaken a test. Push to `main`, `dev` or `v3`.
 - Open a pull request into anything but `v3`. The owner merges `v3` into `dev` at the end. Nothing goes into `main`.
+- Change an image name. They are `hhftechnology/crowdsec-manager` on Docker Hub and `ghcr.io/hhftechnology/crowdsec_manager` on GitHub.
 - Put a secret in code, logs, tests or error messages.
 
 ## Ask the owner first

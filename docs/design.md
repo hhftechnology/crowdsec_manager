@@ -313,7 +313,7 @@ New where it measurably helps, standard library first:
 - **The menu closes.** On a computer, its button or Ctrl B closes it to a 56px row of icons, each with its name on hover; a group opens the full menu over the page until a page is chosen. The choice is remembered. On a phone it closes with its button, Escape, a tap beside it, or choosing a page, and focus returns to where it was. YADS `SideNav` does the icon row.
 - **Wizard:** login → detect → confirm setup and proxy → test the CrowdSec connection → connect the bouncer → summary of what works and what needs setup.
 - **Ready-made files**, generated from one template and tested in CI: independent; Pangolin with and without tunnels; each proxy; Unraid template XML; systemd helper.
-- Images for amd64 and arm64. `PUID`/`PGID` supported; runs without root where the socket's group allows it. Docs cover using a restricted Docker socket proxy.
+- Images keep today's names (owner): `hhftechnology/crowdsec-manager` on Docker Hub and `ghcr.io/hhftechnology/crowdsec_manager` on GitHub. For amd64 and arm64. `PUID`/`PGID` supported; runs without root where the socket's group allows it. Docs cover using a restricted Docker socket proxy.
 - The `:independent` tag ends with v3: the one image replaces it.
 
 ## 7. Testing

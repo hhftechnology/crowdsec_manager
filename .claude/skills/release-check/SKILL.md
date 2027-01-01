@@ -17,6 +17,7 @@ Fill this in from real runs. A missing line counts as red.
 | Upgrade from the last v3 release | nightly run |
 | Roll back from this version to the one before | nightly run |
 | Ban and unban behind every proxy | nightly run |
+| Image names are `hhftechnology/crowdsec-manager` and `ghcr.io/hhftechnology/crowdsec_manager` | release workflow |
 | Known problems in dependencies and image | CI |
 | Every cscli command has an API operation and a screen | coverage list |
 | Screens looked at in light, dark and on a phone | reviewer's name |
