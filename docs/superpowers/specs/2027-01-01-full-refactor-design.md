@@ -2,12 +2,15 @@
 
 Status: draft for owner approval. Calls marked **(our call)** were made by the author, not stated by the owner.
 
-## 0. Open questions for the owner
+## 0. Owner decisions so far
 
-These block the phase 0 and phase 1 plans. The design below assumes the recommended answers.
-
-1. **One CrowdSec setup per manager, or several?** Today `DOCKER_HOSTS` and the host picker switch the whole UI between hosts. Recommended: several *sites*, each with one CrowdSec and one or more proxies. Every v1 route and stored record then carries a site ID; single-site users never see the concept.
-2. **Who publishes the mobile apps, and may v2.5 wait for their update?** Recommended: release the small token update to both store apps first, then v2.5, so nobody is locked out.
+- One image for independent, Pangolin with and without tunnels; each proxy has its own code.
+- First release: Traefik, Nginx, Caddy, plus NPM, NPMplus, Nginx UI and CaddyUI. Unraid and any host.
+- Optional helper for anything outside Docker.
+- One manager handles several CrowdSec setups (*sites*). Read from the owner quoting the recommendation back.
+- The result is **v3**. The mobile app is fully refactored too, later in the order of work, and users must update it to use v3. No compatibility layer for old apps.
+- Selling point: **slimmest on resources, most complete on features**. Code must be systematic and easy to maintain.
+- Users can run all of CrowdSec from this UI and need no other CrowdSec web UI.
 
 ## 1. Intent
 
@@ -16,6 +19,7 @@ Rework everything, from the UI to code tidiness, so that one image manages Crowd
 The project has real production users. It can ban IPs, edit proxy config and reach the Docker socket, so a bad change can lock people out or expose a server. Every choice below favours a working release at each step.
 
 ### Goals
+0. The slimmest CrowdSec manager with the most complete features (budgets in section 7.1, coverage in section 4.12).
 1. One image for every setup: independent, Pangolin with tunnels, Pangolin without tunnels.
 2. A separate module per reverse proxy, each honest about what it can and can't do with CrowdSec.
 3. Works on Unraid or any other host, including CrowdSec installed outside Docker or on another server.
@@ -26,13 +30,14 @@ The project has real production users. It can ban IPs, edit proxy config and rea
 8. A bundle of skills, hooks, agents and references for the coding team.
 
 ### Non-goals
-- Recoding the mobile app. That is a later project; this one prepares its API.
+- Designing the new mobile app here. It gets its own design once the v3 API is stable, and ships with v3.0.
 - HAProxy, Apache, Envoy, Zoraxy modules in the first release. The module design must allow them.
 - Kubernetes/Swarm-specific features beyond keeping the existing chart working.
 - Running CrowdSec inside the manager image.
 
 ### Anti-goals (failure even if it "works")
-- An upgrade that stops existing installs from starting, loses data or locks users out.
+- An upgrade to v3 that loses data or settings, or leaves a server unprotected.
+- Growing heavier release by release.
 - A single big rewrite branch that can't be released for months.
 - The UI offering an action the user's proxy can't perform, or reporting success when nothing was applied.
 - Overwriting configuration owned by another tool.
@@ -71,11 +76,10 @@ Known defects to fix, each starting with a failing test:
 
 ### 4.1 Layout (our call)
 ```
-cmd/crowdsec-manager/     serve | helper | version | reset-token
+cmd/crowdsec-manager/     serve | helper | version | reset-admin
 api/openapi.yaml          the API description: source of truth
 internal/
   httpapi/v1/             generated server interface + thin handlers
-  httpapi/legacy/         old /api routes as adapters over the services
   core/<domain>/          decisions, alerts, allowlists, hub, scenarios, profiles,
                           notifications, history, backups, schedules, health, updates
   crowdsec/               CrowdSec port: LAPI client, cscli runner, config files
@@ -87,9 +91,9 @@ internal/
   configfile/             safe config writes
   auth/  events/  platform/
 ui/                       new YADS web app
-web/                      old web app, deleted when empty
+web/                      old web app, deleted page by page during v3 development
 ```
-Rules enforced by lint: `core` imports no Gin, Docker or proxy package; handlers contain no business logic; proxy modules never import one another; only `proxy/traefik` and `setup` may mention Traefik; no package-level mutable state; every blocking call takes a context; no ignored errors without a written reason.
+Rules enforced by lint: `core` imports no Gin, Docker or proxy package; handlers contain no business logic; proxy modules never import one another; only `proxy/traefik` and `setup` may mention Traefik; no package-level mutable state; files over 400 lines or functions over 60 need a written reason; no interface without two implementations or a test fake; every blocking call takes a context; no ignored errors without a written reason.
 
 ### 4.2 Setup and proxy are separate choices
 - **Setup:** `independent`, `pangolin-tunnel` (Gerbil present), `pangolin` (no Gerbil).
@@ -99,7 +103,9 @@ Pangolin setups use the Traefik module plus Pangolin-specific paths and health c
 
 Detection suggests both choices from running containers, labels and mounts; the user confirms. Explicit settings always win. Existing `INCLUDE_PANGOLIN`, `INCLUDE_GERBIL`, `TRAEFIK_*` and container-name variables keep working.
 
-### 4.3 The Host port
+### 4.3 Sites and the Host port
+A *site* is one CrowdSec with one or more proxies, each on a named host. Every v1 route, stored record, cache key and capability report is scoped by site: `/api/v1/sites/{site}/...`. A first install creates one site called `default`, and the UI hides site switching until a second exists. Old `DOCKER_HOSTS` entries import as sites.
+
 ```go
 type Host interface {
     Exec(ctx context.Context, target Target, argv []string) (Result, error) // argv only, never a shell string
@@ -155,14 +161,14 @@ Every config change, in every module: lock → read → check it hasn't changed 
 - One error format with a stable code, message, and optional fix. Cursor pagination. Idempotency keys on changes. Slow work returns an operation ID, with progress over events or polling.
 - The web UI uses only the published API.
 - CI checks: every route is described; every response matches; no breaking change to v1; every UI feature maps to an API operation.
-- Old `/api` routes stay as adapters with unchanged responses until the new mobile app has replaced the installed ones.
+- Old `/api` routes are not carried into v3. They exist only on development builds while old pages still need them, and are gone before v3.0.
 
 ### 4.8 Authentication and upgrades
 The existing login work (`security/api-auth`, included in `fix/release-bundle`) is the base, but it has two blockers as written: the server refuses to start without `API_TOKEN`, and the installed mobile apps can't send a token. Changes:
-1. **Upgrade still starts.** With no `API_TOKEN`, the server generates one, stores it hashed in the data folder, and prints it once to the container log. The UI explains where to find it. `reset-token` issues a new one. Until login, only `/health` and login are open.
+1. **v3 always starts.** On first start the server prints a one-time setup code to the log; the wizard uses it to create the admin. `reset-admin` issues a new code. An existing `API_TOKEN` keeps working as an admin device token. Until login, only `/health`, setup and login are open.
 2. **Browser sessions** use a random session ID, not the token itself, and expire.
-3. **Current mobile apps:** accept HTTP Basic with the token as password, which the app's "proxy basic" mode can already send. Allow the app's own origins by default. Ship one small update to the existing apps adding a token field, because Pangolin mode can't send one today. This is a patch, not the later recode **(our call)**.
-4. Named, revocable tokens per device, with `read` and `admin` scopes. No multi-user accounts in this project **(our call)**.
+3. **Old mobile apps** stay on v2.x servers. Against v3 they get a clear "update the app" response.
+4. Accounts with three roles (viewer, operator, admin), optional two-factor login, passkeys and OIDC; named, revocable tokens per device. Needed to replace other UIs. Accounts are the only heavy addition and stay in one package.
 5. Terminal: off on new installs, unchanged on upgrades, always admin-only.
 6. Sample compose files stop publishing port 8080 to all interfaces (#132).
 
@@ -173,7 +179,30 @@ Versioned, forward-only migrations with an automatic backup first. Tests upgrade
 - **Updates.** Always show available updates. Applying them stays available only where the manager has been given the compose file, as today, through an explicit, backed-up recreate operation. On Unraid, Portainer or package installs it explains how to update there.
 - **Backups.** Archives from v2.x must still restore. New archives carry a manifest naming the site, hosts, tools and files; they include the manager's data, CrowdSec config and proxy files the manager may write. Restoring shows what will change first and never writes files owned by another tool.
 
-### 4.11 Removed
+### 4.11 v2.x while v3 is built (our call)
+`main`'s open API is a live risk, so it can't wait for v3. v2.5 is a small maintenance release from `release/2.x`: security fixes, dependency updates and confirmed bug fixes. Login is available through `API_TOKEN`, but without a token the server still starts, warns loudly in the log and UI, and disables the terminal. That keeps upgrades and the current mobile app working. Sample files stop publishing port 8080 publicly. Login is mandatory in v3.
+
+### 4.12 CrowdSec coverage: A to Z
+Rule: if `cscli` or CrowdSec's local API can do it, the UI and API can too. A coverage list generated from `cscli --help` for each supported version maps every command to an API operation and a screen; CI fails on an unmapped command. Developer-only commands (`hubtest`, `completion`) are listed as deliberate exclusions.
+
+| Area | Must cover |
+|---|---|
+| Alerts | search, inspect, delete, explain why it fired |
+| Decisions | list, add, delete, bulk, import/export, history, durations, ban/captcha/throttle |
+| Allowlists | create, add with expiry, remove, inspect, delete, check an IP |
+| Blocklists | local lists by file, paste or URL on a schedule; see which lists are active; CrowdSec catalogue state through the Console link |
+| Notifications | every shipped plugin: HTTP, email, Slack, Splunk, Sentinel, file; ready-made HTTP presets (Discord, Telegram, ntfy, Gotify); test, re-send, routing in profiles |
+| Hub | collections, parsers, scenarios, postoverflows, contexts, AppSec configs and rules: browse, install, upgrade, remove, custom items |
+| WAF (AppSec) | status, rules, configs, per-proxy setup, metrics |
+| Access | bouncers and machines: add, remove, validate, prune, stale detection |
+| Configuration | acquisition, profiles, simulation, central API, console enrolment and options, context, config check and restore |
+| Insight | metrics, log-line explain, support bundle, health, version and updates |
+
+**Against crowdsec-web-ui** (the popular AGPL project): matched on its documented features for alerts, decisions, IP lookup with CTI key, exports, multi-instance, notifications, roles, two-factor login, OIDC, languages and themes. We match behaviour and copy none of its code. Telegram bot and Home Assistant/MQTT come after v3.0 **(our call)**.
+
+**Honest limit.** Some features exist only in CrowdSec's hosted Console, most behind paid plans: its blocklist catalogue, custom and centralised lists, remediation sync, threat forecast, surge detection. We can't recreate those locally. Users with a plan and a Service API key can manage what that API exposes from our UI, as an optional module after v3.0 **(our call)**. Our marketing says "replaces other self-hosted CrowdSec UIs", not "replaces the Console".
+
+### 4.13 Removed
 NATS settings are ignored with a warning, then deleted, since they do nothing today **(our call)**. Logging moves to the standard library's `slog`. Gin stays.
 
 ## 5. Web UI on YADS
@@ -203,7 +232,7 @@ NATS settings are ignored with a warning, then deleted, since they do nothing to
 | Unit | Table tests, standard `testing`, `synctest` for time and concurrency; always with `-race` | every change |
 | Fuzz | `cscli`, log, YAML and config parsers | short on PRs, long nightly |
 | Golden | Captured real `cscli` output per supported CrowdSec version | every change |
-| Contract | API responses against `openapi.yaml`; legacy responses against recordings from v2.4.1 | every change |
+| Contract | API responses against `openapi.yaml`; `cscli` coverage list | every change |
 | Fake Docker engine | Errors, timeouts, read-only mounts, concurrent hosts | every change |
 | Real containers | CrowdSec plus each proxy: a banned IP is refused, then allowed after unban | affected modules on PRs, all nightly and before release |
 | UI | Vitest, Playwright, axe, visual comparison light/dark | every UI change |
@@ -211,6 +240,22 @@ NATS settings are ignored with a warning, then deleted, since they do nothing to
 | Security | `govulncheck`, image scan, every non-public route refuses anonymous calls | every change |
 
 **Coverage floors:** 90% in `core`, `configfile`, `auth` and `crowdsec`; 80% in proxy and host packages; 85% overall for new code. Old packages may only go up until deleted. Generated code is excluded.
+
+### 7.1 Resource budgets
+Measured today: 26 MB memory when idle (no Docker or CrowdSec attached, so a floor, not a typical figure); server program 27 MB, 18 MB if stripped; v2.4.1 image 22.6 MB compressed for amd64; about 264 KB gzipped of JS and CSS linked from the first page, including the terminal code. The dashboard alone runs nine timed refreshes. The server is already light; the web app and unnecessary refreshing are where most can be saved.
+
+| Budget for v3 (our call, confirmed by the phase 1 slice) | Limit |
+|---|---|
+| Memory when idle, one site | 30 MB |
+| Memory with 100k stored decisions and the dashboard open | 80 MB |
+| CPU when idle | under 0.5% of one core |
+| Server program, stripped | 25 MB |
+| Image, compressed | 25 MB |
+| First page, JS and CSS, gzipped | 150 KB |
+| Any other page's extra download | 100 KB (map and terminal 120 KB) |
+| Helper memory when idle | 15 MB |
+
+CI measures these on every pull request and fails above the limit; raising one needs the owner's approval. How we stay inside them: no polling when nobody is watching; one shared reader per log or stream; results streamed and paged, never loaded whole; bounded caches; indexed SQLite with retention; web files embedded and pre-compressed; charts, map and terminal loaded only when opened; languages loaded one at a time. A new dependency needs a stated reason and its size cost in the pull request.
 
 **Supported versions (our call):** the current and previous minor release of CrowdSec; the current major of each proxy. Images are pinned by digest and updated by automated pull requests.
 
@@ -277,15 +322,16 @@ Each phase gets its own detailed plan and ends with a releasable product.
 
 | # | Phase | Done when |
 |---|---|---|
-| 0 | **Safe baseline (v2.5).** Combine the pending fix branches into `dev`; login with the upgrade path in 4.8; mobile tests start; small mobile token update; data race and confirmed #139 bugs fixed; CI checks; first version of the bundle | v2.4.1 upgrades without edits; anonymous calls refused; CI blocks bad changes |
-| 1 | **Foundations.** New layout, Host and CrowdSec ports, safe writes, API description, migrations; `ui/` shell. Proven on one feature end to end: allowlists and whitelists | That feature runs wholly on the new path; its old code is gone |
-| 2 | **Core features.** Decisions and alerts; hub, scenarios, profiles; history; backups and schedules; notifications; health, updates, terminal | No business logic left in old handlers |
-| 3 | **Proxies.** Module system; Traefik and Pangolin; Caddy and CaddyUI; spike; Nginx, NPM, NPMplus, Nginx UI | Every module passes conformance and real-container tests |
+| 0 | **Safe baseline (v2.5).** Combine pending fix branches; 4.11; data race and confirmed #139 bugs; CI checks including budgets; first version of the bundle | v2.4.1 upgrades without edits; CI blocks bad changes; v2.x maintenance branch exists |
+| 1 | **Foundations.** New layout, sites, Host and CrowdSec ports, safe writes, API description, accounts, migrations; `ui/` shell. Proven on allowlists end to end | That feature runs wholly on the new path, inside every budget; its old code is gone |
+| 2 | **CrowdSec A to Z.** Every row in 4.12, one at a time | Coverage list has no gaps; no logic left in old handlers |
+| 3 | **Proxies.** Traefik and Pangolin; Caddy and CaddyUI; spike; Nginx, NPM, NPMplus, Nginx UI | Every module passes conformance and real-container tests |
 | 4 | **Helper.** Local host support, pairing, remote operations | Full feature tests pass with CrowdSec outside Docker and on a second host |
-| 5 | **Install and release (v3.0).** Wizard, templates, Unraid, independent merge, docs; delete `web/` and unused code | All install and upgrade tests pass; zero YADS violations; owner approves |
-| Later | New mobile app; HAProxy, Apache and others; then remove the old API | separate designs |
+| 5 | **Easy install (v3 beta).** Wizard, templates, Unraid, independent merge, docs; delete `web/` and the old API | Install and v2-to-v3 upgrade tests pass; zero YADS violations; API frozen |
+| 6 | **New mobile app, then v3.0.** One app replacing both store apps, on the same API; own design first | App covers every feature its API reports; approved in the stores; owner approves v3.0 |
+| Later | HAProxy, Apache and others; Console Service API module; Telegram bot, MQTT | separate designs |
 
-UI pages are built with their feature in phases 1 to 4, not saved for the end. Phases 2 and 3 can overlap once phase 1 is done.
+Test builds (`v3-alpha`, `v3-beta`) are published from `dev` throughout.
 
 **Contributor fixes (#139):** invite the contributor to open the pull requests as proposed, starting with the data race and fake Docker engine. Their commits and credit are kept. Only the bug fixes are in scope for phase 0. Per-service hosts and TLS wait for the Host port (phases 1 and 4), so we don't create settings we then replace; the contributor is told so **(our call)**. Nothing is posted until the owner agrees. If there's no answer within 7 days of asking, we write the fixes ourselves.
 
@@ -293,7 +339,9 @@ UI pages are built with their feature in phases 1 to 4, not saved for the end. P
 
 | Risk | Response |
 |---|---|
-| Users locked out by login | Generated token, clear log message, `reset-token`, tested upgrade |
+| Users locked out by login | Setup code in the log, `reset-admin`, tested upgrade |
+| "Most features" and "slimmest" pull apart | Budgets block merges; heavy parts load on demand or are optional |
+| v3.0 waits on app store review | Beta is usable on the web; submit the app during beta |
 | Nginx/NPM can't take the bouncer cleanly | Early spike; honest `needs_setup`; release doesn't depend on it |
 | CrowdSec output changes | One typed package, captured outputs, nightly run against new versions |
 | YADS changes or disappears | Code is copied in and versioned |
