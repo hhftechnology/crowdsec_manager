@@ -10,7 +10,7 @@ No further version 2 release is planned, so it gets no security fixes. Version 2
 
 ## Support
 
-[GitHub Issues](https://github.com/hhftechnology/crowdsec_manager/issues)
+[GitHub Issues](https://github.com/hhftechnology/crowdsec_manager/issues) and [Discord](https://discord.gg/HDCt9MjyMJ)
 
 ## License
 
