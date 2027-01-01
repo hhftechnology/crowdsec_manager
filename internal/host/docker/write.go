@@ -41,7 +41,9 @@ import (
 // get no file of their own there, unless they swap in the very instant of the move. Only a folder
 // that is root's alone, like all above it, rules this out. It can't happen to an existing file of a
 // user: there we work with that user's rights, or as root where nobody else can change a folder. We
-// take a group with the number of that user for theirs alone, and do not look who is in it.
+// take a group with the number of that user, and group 0, for theirs alone: many systems give each
+// user such a group, and images made for OpenShift share their folders with group 0. We do not look
+// who is in these groups, and do not see access lists (ACLs), which can let in more users.
 func (c *Client) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
 	if err := c.writeFile(ctx, target, path, data, mode); err != nil {
 		return fmt.Errorf("write %s in %s: %w", path, target, err)
@@ -158,6 +160,9 @@ func (w *write) syncFile(ctx context.Context) error {
 // The owner is no better off in a folder that a third user can change. That user could put a link
 // where we are about to write, and make the owner's own rights overwrite another file of the owner.
 // A private folder inside would not help, since it can be renamed away between two commands.
+//
+// Root without its special rights can't look into private folders, so then the owner looks. That
+// user could fake the answer of a program they run, so it never makes root do the work.
 func (w *write) chooseUser(ctx context.Context) (string, error) {
 	if w.owner == "0" {
 		return "0", nil
@@ -169,15 +174,19 @@ func (w *write) chooseUser(ctx context.Context) (string, error) {
 		}
 	}
 	folders := argv[4:]
-	out := &tail{}
-	if err := w.pipe(ctx, helperTime, "0", nil, out, argv...); err != nil {
+	user, out := "0", &tail{}
+	err := w.pipe(ctx, helperTime, user, nil, out, argv...)
+	if _, failed := errors.AsType[*host.ExitError](err); failed {
+		user, out = w.owner, &tail{}
+		err = w.pipe(ctx, helperTime, user, nil, out, argv...)
+	}
+	if err != nil {
 		return "", fmt.Errorf("check who may change the folder: %w", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out.kept)), "\n")
 	if len(lines) != len(folders) {
 		return "", errors.New("check who may change the folder: stat gave no clear answer")
 	}
-	user := "0"
 	for i, line := range lines {
 		rootOnly, err := w.safeFolder(line, i == len(lines)-1)
 		if err != nil {
@@ -203,8 +212,8 @@ func (w *write) safeFolder(line string, last bool) (rootOnly bool, err error) {
 		writers = 0 // as in /tmp: others can add names, but not replace the folder we go through
 	}
 	rootOnly = uid == 0 && writers == 0
-	if strconv.Itoa(gid) == owner {
-		writers &^= 0o020 // the group each user has alone, by convention of the same number
+	if gid == 0 || strconv.Itoa(gid) == owner {
+		writers &^= 0o020 // by convention nobody else is in it, see WriteFile
 	}
 	if writers != 0 || uid != 0 && strconv.Itoa(uid) != owner {
 		return false, fmt.Errorf("belongs to user %d and group %d with mode %o, so others than root and user %s can change it; take that right away first: %w",

@@ -71,6 +71,9 @@ func TestDecisionsNotComplete(t *testing.T) {
 		"failed after the list":       {list, &host.ExitError{Code: 1}},
 		"failed after the header":     {head + "\n", &host.ExitError{Code: 1}},
 		"host lost after some rows":   {list[:300], io.ErrUnexpectedEOF},
+		"no values":                   {head + "\n1,cscli,\"Ip:\",r,ban,,,1,1h,false,1\n", nil},
+		"country without a value":     {head + "\n1,cscli,Country:,r,ban,,,1,1h,false,1\n", nil},
+		"another form of address":     {head + "\n1,cscli,Ip:192.0.2.1:0,r,ban,,,1,1h,false,1\n", nil},
 		"every row in another format": {head + "\n1,cscli,Ip:192.0.2.1,r,ban,,,1,tomorrow,false,1\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -79,6 +82,16 @@ func TestDecisionsNotComplete(t *testing.T) {
 				t.Errorf("error %v, bans %v; want an error and the old ban", err, sink.ids())
 			}
 		})
+	}
+}
+
+// Ended, simulated, and scopes that a profile made up: nothing of it is a ban for us, and nothing is wrong.
+func TestOnlyDecisionsThatDoNotCount(t *testing.T) {
+	sink := &memSink{live: map[int64]Decision{99: {ID: 99}}}
+	rows := "1,cscli,Ip:192.0.2.1,r,ban,,,1,-1s,false,1\n2,cscli,Ip:192.0.2.1,r,ban,,,1,1h,true,1\n3,cscli,username:fred,r,ban,,,1,1h,false,1\n4,cscli,:x,r,ban,,,1,1h,false,1\n"
+	err := cscli(string(golden(t, "decisions-none.csv"))+rows, "", nil).Decisions(t.Context(), sink)
+	if err != nil || len(sink.live) != 0 || len(sink.skipped) != 0 {
+		t.Errorf("error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
 	}
 }
 

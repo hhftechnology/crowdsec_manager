@@ -31,6 +31,7 @@ type Stream struct {
 //
 // CrowdSec remembers per key what it already sent. If an answer was lost halfway,
 // those changes would never come again, so any failure makes the next Pull a full one.
+// So does a removal that could not be read.
 //
 // When CrowdSec's own database fails during an answer, it ends the list early but properly. That
 // can't be seen here, so ask for everything from time to time with a new Stream.
@@ -55,7 +56,7 @@ func (s *Stream) Pull(ctx context.Context, sink Sink) (err error) {
 	if err := in.commit(ctx); err != nil {
 		return err
 	}
-	s.synced = true
+	s.synced = !in.lost
 	return nil
 }
 
@@ -100,73 +101,70 @@ func (e *StatusError) Permanent() bool {
 }
 
 type streamItem struct {
-	ID       int64  `json:"id"`
-	Duration string `json:"duration"`
-	Origin   string `json:"origin"`
-	Scenario string `json:"scenario"`
-	Scope    string `json:"scope"`
-	Type     string `json:"type"`
-	Value    string `json:"value"`
+	ID       int64   `json:"id"`
+	Duration string  `json:"duration"`
+	Origin   string  `json:"origin"`
+	Scenario string  `json:"scenario"`
+	Scope    string  `json:"scope"`
+	Type     *string `json:"type"` // the only one that can be empty, which is not the same as missing
+	Value    string  `json:"value"`
 }
 
 // decodeStream reads {"new":[...],"deleted":[...]} one item at a time, so memory
 // does not grow with the number of bans. Both lists must be there: an answer of
 // something else than CrowdSec must not look like "no bans".
 func decodeStream(ctx context.Context, r io.Reader, in *intake) error {
-	dec := json.NewDecoder(r)
-	if err := expect(dec, json.Delim('{')); err != nil {
-		return err
-	}
+	doc := newJSONReader(r)
 	var hasNew, hasDeleted bool
-	for dec.More() {
-		name, err := dec.Token()
-		if err != nil {
-			return err
-		}
+	err := doc.object(func(name string) error {
 		switch name {
 		case "new":
 			hasNew = true
-			err = eachItem(dec, func() error { return readNew(ctx, dec, in) })
+			return doc.list(func() error { return readNew(ctx, doc, in) })
 		case "deleted":
 			hasDeleted = true
-			err = eachItem(dec, func() error { return readDeleted(ctx, dec, in) })
-		default:
-			var skip json.RawMessage
-			err = dec.Decode(&skip)
+			return doc.list(func() error { return readDeleted(ctx, doc, in) })
 		}
-		if err != nil {
-			return fmt.Errorf("%v: %w", name, err)
-		}
-	}
-	if err := expect(dec, json.Delim('}')); err != nil {
+		return doc.skip()
+	})
+	if err != nil {
 		return err
 	}
 	if !hasNew || !hasDeleted {
 		return errors.New(`"new" or "deleted" is missing, so this is not CrowdSec's answer`)
 	}
-	return expectEnd(dec)
+	return doc.end()
 }
 
-func readNew(ctx context.Context, dec *json.Decoder, in *intake) error {
+func readNew(ctx context.Context, doc *jsonReader, in *intake) error {
 	var it streamItem
-	if err := decodeItem(dec, &it); err != nil {
+	if err := decodeItem(doc, &it); err != nil {
 		if bad, ok := errors.AsType[*DecisionError](err); ok {
 			bad.ID = it.ID
 		}
 		return in.add(ctx, Decision{}, err)
 	}
-	d, err := newDecision(Decision{ID: it.ID, Origin: it.Origin, Scope: it.Scope, Value: it.Value, Reason: it.Scenario, Action: it.Type}, it.Duration)
+	if it.Type == nil {
+		return in.add(ctx, Decision{}, unknownFormat(it.ID, errors.New("type is missing")))
+	}
+	d, err := newDecision(Decision{ID: it.ID, Origin: it.Origin, Scope: it.Scope, Value: it.Value, Reason: it.Scenario, Action: *it.Type}, it.Duration)
+	if err == nil && !streamed(d.Scope) {
+		err = unknownFormat(d.ID, fmt.Errorf("scope %q was not asked for", d.Scope))
+	}
 	return in.add(ctx, d, err)
 }
 
 // readDeleted needs only the number, so nothing else can stop a removal.
-func readDeleted(ctx context.Context, dec *json.Decoder, in *intake) error {
+func readDeleted(ctx context.Context, doc *jsonReader, in *intake) error {
 	var it struct {
 		ID int64 `json:"id"`
 	}
-	err := decodeItem(dec, &it)
+	err := decodeItem(doc, &it)
 	if err == nil && it.ID <= 0 {
-		err = &DecisionError{Err: errors.New("a removal without a number"), format: true}
+		err = unknownFormat(0, errors.New("a removal without a number"))
+	}
+	if _, one := errors.AsType[*DecisionError](err); one {
+		in.lost = true
 	}
 	if err != nil {
 		return in.add(ctx, Decision{}, err)
@@ -175,55 +173,10 @@ func readDeleted(ctx context.Context, dec *json.Decoder, in *intake) error {
 }
 
 // decodeItem reads one value. A *DecisionError means that it has the wrong shape, but the document goes on.
-func decodeItem(dec *json.Decoder, v any) error {
-	err := dec.Decode(v)
+func decodeItem(doc *jsonReader, v any) error {
+	err := doc.decode(v)
 	if wrong, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
-		return &DecisionError{Err: wrong, format: true}
-	}
-	return err
-}
-
-// eachItem calls read for each item of a list. null is an empty list.
-func eachItem(dec *json.Decoder, read func() error) error {
-	open, err := dec.Token()
-	if errors.Is(err, io.EOF) {
-		return io.ErrUnexpectedEOF
-	}
-	if err != nil || open == nil {
-		return err
-	}
-	if open != json.Delim('[') {
-		return fmt.Errorf("expected a list, got %v", open)
-	}
-	for dec.More() {
-		if err := read(); err != nil {
-			return err
-		}
-	}
-	return expect(dec, json.Delim(']'))
-}
-
-func expect(dec *json.Decoder, want json.Delim) error {
-	got, err := dec.Token()
-	if errors.Is(err, io.EOF) {
-		return io.ErrUnexpectedEOF
-	}
-	if err != nil {
-		return err
-	}
-	if got != want {
-		return fmt.Errorf("expected %v, got %v", want, got)
-	}
-	return nil
-}
-
-func expectEnd(dec *json.Decoder) error {
-	_, err := dec.Token()
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err == nil {
-		err = errors.New("more text after the end")
+		return unknownFormat(0, wrong)
 	}
 	return err
 }

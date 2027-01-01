@@ -1,6 +1,6 @@
 id,source,ip,reason,action,country,as,events_count,expiration,simulated,alert_id
 14,cscli-import,Ip:192.0.2.110,import,ban,,,2,-1s,false,14
-15,cscli-import,Ip:192.0.2.111,import,ban,,,2,3h59m59s,false,14
+15,cscli-import,Ip:192.0.2.111,import,ban,,,2,3h59m58s,false,14
 13,crowdsec,Ip:192.0.2.103,lab/crowdsec,ban,,,1,3h59m58s,true,13
 12,lists,Ip:192.0.2.102,lab/lists,ban,,,1,3h59m58s,false,12
 11,CAPI,Ip:192.0.2.101,lab/CAPI,ban,,,1,3h59m58s,false,11
@@ -8,7 +8,7 @@ id,source,ip,reason,action,country,as,events_count,expiration,simulated,alert_id
 9,cscli,AS:64496,as,ban,,,1,1h59m58s,false,9
 8,cscli,Country:FR,country,ban,,,1,1h59m58s,false,8
 7,cscli,Ip:198.51.100.64/26,network as ip,ban,,,1,1h59m58s,false,7
-6,cscli,Ip:203.0.113.5,shorter,ban,,,1,59m57s,false,6
+6,cscli,Ip:203.0.113.5,shorter,ban,,,1,59m58s,false,6
 4,cscli,Ip:192.0.2.71,manual,ban,,,1,59m55s,false,4
 3,cscli,Ip:2001:db8:4c::17,bad bot,captcha,,,1,59m55s,false,3
 2,cscli,Range:198.51.100.0/28,"Repeated, ""quoted"" reason",ban,,,1,23h59m55s,false,2

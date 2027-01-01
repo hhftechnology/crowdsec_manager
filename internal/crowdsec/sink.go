@@ -10,8 +10,8 @@ import (
 // CrowdSec can report the same deletion in two answers in a row.
 //
 // It gets the decisions about an address, a network, a country or an AS number that are in force.
-// Left out without a word are those that only exist in simulation, that have ended, or that have
-// another scope, because CrowdSec does not stream those.
+// Left out without a word are those that only exist in simulation, that have ended, or that cscli
+// lists with another scope, because CrowdSec does not stream those.
 type Sink interface {
 	// Begin is called before each answer. full means: this is everything, drop what is not in it.
 	Begin(ctx context.Context, full bool) error
@@ -30,6 +30,7 @@ type intake struct {
 	full    bool
 	used    int
 	unknown *DecisionError // the first one in a format that we don't know
+	lost    bool           // a removal could not be read
 }
 
 func begin(ctx context.Context, sink Sink, full bool) (*intake, error) {
@@ -63,7 +64,7 @@ func (in *intake) remove(ctx context.Context, id int64) error {
 	return in.sink.Delete(ctx, id)
 }
 
-// commit refuses a full answer of which nothing was understood. Taken as "no bans", it would remove all of them.
+// commit refuses a full answer with decisions of which none was understood. Taken as "no bans", it would remove all of them.
 func (in *intake) commit(ctx context.Context) error {
 	if in.full && in.used == 0 && in.unknown != nil {
 		return fmt.Errorf("no decision could be read, maybe this CrowdSec version is not supported: %w", in.unknown)

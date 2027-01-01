@@ -1,1 +1,1 @@
-{"new": [], "deleted": [{"duration":"-2s","id":1,"origin":"cscli","scenario":"crowdsecurity/http-probing","scope":"Ip","type":"ban","uuid":"36085178-618a-4b71-af85-7dac966671f2","value":"203.0.113.48"}]}
+{"new": [], "deleted": [{"duration":"-2s","id":1,"origin":"cscli","scenario":"crowdsecurity/http-probing","scope":"Ip","type":"ban","uuid":"3db2d615-dcd8-4cf6-851e-f38ae8209bf2","value":"203.0.113.48"}]}

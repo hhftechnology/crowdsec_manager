@@ -1,7 +1,6 @@
 package crowdsec
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +41,7 @@ func (e *CommandError) Error() string { return fmt.Sprintf("cscli %s: %s", e.Com
 func (e *CommandError) Unwrap() error { return e.Err }
 
 // Run executes cscli and hands its output to read while the command is still running.
-// If read returns early, the command is stopped.
+// When read returns an error, the command is stopped. What read leaves without an error is thrown away.
 func (c *Cscli) Run(ctx context.Context, stdin io.Reader, read func(io.Reader) error, args ...string) error {
 	select {
 	case c.busy <- struct{}{}:
@@ -74,27 +73,33 @@ func (c *Cscli) Run(ctx context.Context, stdin io.Reader, read func(io.Reader) e
 		return readErr
 	}
 	command := strings.Join(args[:min(2, len(args))], " ")
-	if exit, ok := errors.AsType[*host.ExitError](err); ok && !errors.Is(readErr, err) {
-		// It failed by itself. That says more than read, which stumbled over what it printed.
-		return &CommandError{Command: command, Message: reason(command, errText.String(), exit), Err: errors.Join(err, readErr)}
+	failed := &CommandError{Command: command, Message: reason(command, string(errText.kept), err), Err: err}
+	if readErr != nil && !errors.Is(readErr, err) {
+		// read failed with an error of its own. When the command failed by itself too, that says more.
+		if _, ended := errors.AsType[*host.ExitError](err); !ended {
+			return readErr
+		}
+		failed.Err = errors.Join(err, readErr)
 	}
-	if readErr == nil || errors.Is(readErr, err) {
-		return &CommandError{Command: command, Message: reason(command, errText.String(), err), Err: err}
-	}
-	return readErr
+	return failed
 }
 
-// reason finds the line that tells an admin what went wrong: "Error: cscli allowlists add: allowlist 'x' not found".
+// reason finds the text that tells an admin what went wrong: "Error: cscli allowlists add: allowlist 'x' not found".
 // Lines of the log can stand before it. Without any text it is the error itself.
 func reason(command, stderr string, err error) string {
 	if exit, ok := errors.AsType[*host.ExitError](err); ok && strings.TrimSpace(stderr) == "" {
 		stderr = exit.Stderr
 	}
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	for _, line := range slices.Backward(lines) {
-		if text, ok := strings.CutPrefix(line, "Error: "); ok {
-			return strings.TrimSpace(strings.TrimPrefix(text, "cscli "+command+": "))
+	isLog := func(line string) bool { return strings.HasPrefix(line, "level=") }
+	if i := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "Error: ") }); i >= 0 {
+		// A name in the text can have a line break, so it goes on until the log does.
+		text := lines[i:]
+		if end := slices.IndexFunc(text, isLog); end > 0 {
+			text = text[:end]
 		}
+		said := strings.TrimPrefix(strings.Join(text, "\n"), "Error: ")
+		return strings.TrimSpace(strings.TrimPrefix(said, "cscli "+command+": "))
 	}
 	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
 		return last
@@ -104,15 +109,12 @@ func reason(command, stderr string, err error) string {
 
 // tail keeps the last max bytes, so a chatty command cannot use up memory.
 type tail struct {
-	bytes.Buffer
-	max int
+	kept []byte
+	max  int
 }
 
 func (t *tail) Write(p []byte) (int, error) {
-	n := len(p)
-	t.Buffer.Write(p)
-	if extra := t.Len() - t.max; extra > 0 {
-		t.Next(extra)
-	}
-	return n, nil
+	t.kept = append(t.kept, p[max(0, len(p)-t.max):]...)
+	t.kept = append(t.kept[:0], t.kept[max(0, len(t.kept)-t.max):]...)
+	return len(p), nil
 }

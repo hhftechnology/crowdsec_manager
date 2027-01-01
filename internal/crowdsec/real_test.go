@@ -104,12 +104,30 @@ func TestRealAllowlists(t *testing.T) {
 	if err := a.AddToAllowlist(t.Context(), "family", allowlists.Entry{Value: "192.0.2.200", Note: "--not-a-flag", Expires: &end}); err != nil {
 		t.Fatal(err)
 	}
+	for _, e := range []allowlists.Entry{{Value: "192.0.2.200"}, {Value: "192.0.2.200", Note: "other", Expires: &end}} {
+		if err := a.AddToAllowlist(t.Context(), "family", e); !errors.Is(err, allowlists.ErrExists) {
+			t.Errorf("listed address: error = %v", err)
+		}
+	}
+	soon := time.Now().Add(400 * time.Millisecond)
+	if err := a.AddToAllowlist(t.Context(), "family", allowlists.Entry{Value: "192.0.2.201", Expires: &soon}); err != nil {
+		t.Error(err)
+	}
+	time.Sleep(2 * time.Second) // then it has ended and is no longer listed
 	want := []allowlists.List{{Name: "family", About: "--not-a-flag", Entries: 1}, {Name: "--empty"}}
 	if lists, err := a.Lists(t.Context()); err != nil || !slices.Equal(lists, want) {
 		t.Errorf("lists = %+v, %v; want %+v", lists, err, want)
 	}
 	if err := a.AddToAllowlist(t.Context(), "nobody", allowlists.Entry{Value: "192.0.2.1"}); !errors.Is(err, allowlists.ErrNotFound) {
 		t.Errorf("unknown list: error = %v", err)
+	}
+	for _, want := range []error{nil, allowlists.ErrExists} {
+		if err := a.Create(t.Context(), "two\nlines", ""); !errors.Is(err, want) {
+			t.Errorf("name of two lines: error = %v, want %v", err, want)
+		}
+	}
+	if err := a.AddToAllowlist(t.Context(), "no\nlist", allowlists.Entry{Value: "192.0.2.1"}); !errors.Is(err, allowlists.ErrNotFound) {
+		t.Errorf("unknown list of two lines: error = %v", err)
 	}
 	if err := a.RemoveFromAllowlist(t.Context(), "family", "192.0.2.200"); err != nil {
 		t.Error(err)
@@ -185,6 +203,21 @@ func TestRealStreamAndListAgree(t *testing.T) {
 		if got := sink.text(); !slices.Equal(got, want) {
 			t.Errorf("%s:\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
+	}
+}
+
+// CrowdSec accepts a ban without an action. Alone, it must not block the full answer.
+func TestRealBanWithoutAction(t *testing.T) {
+	c := realCscli(t)
+	emptied(t, c)
+	run(t, c, "decisions", "add", "-i", "192.0.2.9", "-t", "")
+	followed, listed := &memSink{}, &memSink{}
+	realPull(t, realStream(t, env(t, "LAB_KEY")), followed)
+	if err := c.Decisions(t.Context(), listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(followed.skipped) != 1 || len(listed.skipped) != 1 || len(followed.live)+len(listed.live) != 0 {
+		t.Errorf("skipped %q and %q", followed.skipped, listed.skipped)
 	}
 }
 
