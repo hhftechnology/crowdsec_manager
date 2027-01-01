@@ -33,6 +33,7 @@ type Entry struct {
 
 // CrowdSec is what this feature needs from CrowdSec, and no more.
 type CrowdSec interface {
+	// AddToAllowlist returns ErrExists when the address is listed already: then nothing changed.
 	AddToAllowlist(ctx context.Context, list string, e Entry) error
 	RemoveFromAllowlist(ctx context.Context, list, value string) error
 }
@@ -50,6 +51,7 @@ type Service struct {
 }
 
 // Add allows an address. Removing the returned value undoes it.
+// An address that is listed already is ErrExists: it keeps its note and end, and removing it would undo something else.
 func (s *Service) Add(ctx context.Context, who, list string, e Entry) (Entry, error) {
 	v, err := normalise(e.Value)
 	if err != nil {
