@@ -23,6 +23,6 @@ Who does what, and what can run at the same time: [threads.md](threads.md).
 2. The agent writes the failing test and shows it failing.
 3. It builds, until the checks pass.
 4. `reviewer`, and for some areas `security-reviewer`, check it. They did not write it.
-5. Merge into `v3`. Update `CURRENT.md`.
+5. Merge into `v3`. Update `PROGRESS.md` in the handover repository. `CURRENT.md` changes only with the phase.
 
 A task is small enough for one sitting, names its files, and has one command that proves it.
