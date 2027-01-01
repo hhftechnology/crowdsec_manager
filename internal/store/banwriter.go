@@ -57,7 +57,8 @@ type BanWriter struct {
 // WriteBans starts writing an answer for a site. Changes are made in the order they are given.
 //
 // full means the answer holds every ban of the site. It is stored 1,000 changes at a time, and
-// Commit removes the bans that it did not contain. If it stops halfway, the old bans and the new
+// Commit removes the bans that it did not contain. A full answer without bans removes them all, so
+// call Commit only when the answer was read to its end. If it stops halfway, the old bans and the new
 // ones so far both stay, until the next full answer.
 //
 // Otherwise the answer is a list of changes: nothing is visible before Commit, and then all of it.
@@ -108,18 +109,16 @@ func (db *DB) setState(site int64, s writerState) {
 	db.writers[site] = s
 }
 
-// Put adds a ban or replaces the one with the same number. Every error but ErrUnknownScope ends
-// the writer: after it, Commit fails too. A ban with an unknown scope is only left out.
+// Put adds a ban or replaces the one with the same number. ErrBadBan means only this ban was left
+// out: the caller must log it, because nobody else will notice, and can go on. Every other error
+// ends the writer, and then Commit fails too.
 func (w *BanWriter) Put(ctx context.Context, b Ban) error {
 	if w.err != nil {
 		return w.err
 	}
 	r, err := b.check()
-	if errors.Is(err, ErrUnknownScope) {
-		return err
-	}
 	if err != nil {
-		return w.fail(err)
+		return err
 	}
 	return w.add(ctx, change{row: r})
 }
@@ -178,6 +177,9 @@ func (w *BanWriter) write(ctx context.Context, last bool) error {
 		if state.turn != w.turn {
 			return errReplaced
 		}
+		if err := checkSite(ctx, tx, w.site); err != nil {
+			return err // deleted while the answer came in
+		}
 		// If the commit fails we cannot be sure what is stored, so the next writer has to look.
 		state.known = false
 		w.db.setState(w.site, state)
@@ -225,12 +227,18 @@ func (w *BanWriter) apply(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer func() { _ = remove.Close() }()
+	// For a context that can end, the driver starts a goroutine per statement. These statements
+	// take microseconds, so looking at ctx between bans stops just as soon.
+	quick := context.WithoutCancel(ctx)
 	known := words{} // new for each transaction: a rollback takes back the numbers too
 	for _, c := range w.changes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if c.remove {
-			_, err = remove.ExecContext(ctx, w.site, c.id)
+			_, err = remove.ExecContext(quick, w.site, c.id)
 		} else {
-			err = w.put(ctx, tx, put, known, c.row)
+			err = w.put(quick, tx, put, known, c.row)
 		}
 		if err != nil {
 			return fmt.Errorf("ban %d: %w", c.id, err)

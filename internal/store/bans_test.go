@@ -184,56 +184,73 @@ func TestBansAtProblemsAndLimit(t *testing.T) {
 	}
 }
 
-func TestWrongBans(t *testing.T) {
+// A ban that cannot be stored is left out by name. The others of the same answer still get in.
+func TestBadBanIsLeftOut(t *testing.T) {
 	db := open(t, t.TempDir())
 	site := addSite(t, db, "harbor")
 	for name, tc := range map[string]struct {
 		change func(*Ban)
 		field  string
 	}{
-		"no number":        {func(b *Ban) { b.ID = 0 }, "ID"},
-		"no first":         {func(b *Ban) { b.First = netip.Addr{} }, "First"},
-		"no last":          {func(b *Ban) { b.Last = netip.Addr{} }, "Last"},
-		"two families":     {func(b *Ban) { b.Last = addr("2001:db8::1") }, "Last"},
-		"wrong order":      {func(b *Ban) { b.First = addr("192.0.2.9") }, "Last"},
-		"ip with two ends": {func(b *Ban) { b.Scope = "ip" }, "Last"},
-		"not one network":  {func(b *Ban) { b.Last = addr("192.0.2.6") }, "Last"},
-		"starts halfway":   {func(b *Ban) { b.First = addr("192.0.2.1") }, "Last"},
-		"no country":       {func(b *Ban) { b.Scope = "Country" }, "Value"},
-		"no AS":            {func(b *Ban) { b.Scope = "AS" }, "Value"},
-		"no end":           {func(b *Ban) { b.Ends = time.Time{} }, "Ends"},
+		"no number":       {func(b *Ban) { b.ID = 0 }, "ID"},
+		"no first":        {func(b *Ban) { b.First = netip.Addr{} }, "First"},
+		"no last":         {func(b *Ban) { b.Last = netip.Addr{} }, "Last"},
+		"two families":    {func(b *Ban) { b.Last = addr("2001:db8::1") }, "Last"},
+		"wrong order":     {func(b *Ban) { b.First = addr("192.0.2.9") }, "Last"},
+		"not one network": {func(b *Ban) { b.Last = addr("192.0.2.6") }, "Last"},
+		"starts halfway":  {func(b *Ban) { b.First = addr("192.0.2.1") }, "Last"},
+		"odd ip":          {func(b *Ban) { b.Scope, b.Last = "Ip", addr("192.0.2.6") }, "Last"},
+		"no country":      {func(b *Ban) { b.Scope = "Country" }, "Value"},
+		"no AS":           {func(b *Ban) { b.Scope = "AS" }, "Value"},
+		"no end":          {func(b *Ban) { b.Ends = time.Time{} }, "Ends"},
+		"own scope":       {func(b *Ban) { b.Scope, b.Value = "Username", "mallory" }, `Scope "Username"`},
 	} {
-		t.Run(name, func(t *testing.T) {
-			b := rangeBan(5, "192.0.2.0/29")
-			tc.change(&b)
-			w := writer(t, db, site, false)
-			err := w.Put(t.Context(), b)
-			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("ban %d: %s", b.ID, tc.field)) {
-				t.Errorf("got %v, want an error about %s", err, tc.field)
-			}
-			if err := w.Commit(t.Context()); err == nil {
-				t.Error("Commit reports success after an error")
-			}
-		})
-	}
-	if n := number(t, db.read, "SELECT count(*) FROM decision"); n != 0 {
-		t.Errorf("%d wrong bans were stored", n)
+		for _, full := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, full %v", name, full), func(t *testing.T) {
+				bad := rangeBan(5, "192.0.2.0/29")
+				tc.change(&bad)
+				w := writer(t, db, site, full)
+				if err := w.Put(t.Context(), ipBan(1, "192.0.2.1")); err != nil {
+					t.Fatal(err)
+				}
+				err := w.Put(t.Context(), bad)
+				if !errors.Is(err, ErrBadBan) || !strings.Contains(err.Error(), fmt.Sprintf("ban %d: %s", bad.ID, tc.field)) {
+					t.Errorf("got %v, want ErrBadBan about %s", err, tc.field)
+				}
+				if err := errors.Join(w.Put(t.Context(), ipBan(2, "192.0.2.1")), w.Commit(t.Context())); err != nil {
+					t.Fatalf("one bad ban stopped the answer: %v", err)
+				}
+				if got := stored(t, db, site); !slices.Equal(got, []int64{1, 2}) {
+					t.Errorf("stored %v, want 1, 2", got)
+				}
+			})
+		}
 	}
 }
 
-// CrowdSec allows scopes of one's own. Such a row is refused by name, and the others still get in.
-func TestUnknownScopeDoesNotStopTheOthers(t *testing.T) {
+// `cscli decisions add --value 192.0.2.0/24` and imports give a network the scope Ip.
+func TestIPWithANetworkIsARange(t *testing.T) {
 	db := open(t, t.TempDir())
 	site := addSite(t, db, "harbor")
-	w := writer(t, db, site, true)
-	odd := Ban{ID: 1, Scope: "Username", Value: "mallory", Action: "ban", Ends: noon().Add(time.Hour)}
-	if err := w.Put(t.Context(), odd); !errors.Is(err, ErrUnknownScope) || !strings.Contains(err.Error(), `"Username"`) {
-		t.Errorf("got %v, want ErrUnknownScope", err)
+	want := rangeBan(1, "192.0.2.0/24")
+	in := want
+	in.Scope = "Ip"
+	put(t, db, site, true, in)
+	if got, err := db.BansAt(t.Context(), site, addr("192.0.2.77"), noon()); err != nil || !slices.Equal(got, []Ban{want}) {
+		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
 	}
-	if err := errors.Join(w.Put(t.Context(), ipBan(2, "192.0.2.1")), w.Commit(t.Context())); err != nil {
-		t.Fatal(err)
-	}
-	if got := at(t, db, site, "192.0.2.1"); !slices.Equal(got, []int64{2}) {
-		t.Errorf("found %v", got)
+}
+
+// The last address of ::/80 looks like IPv4 inside IPv6, the first does not.
+func TestRangeAroundIPv4InsideIPv6(t *testing.T) {
+	db := open(t, t.TempDir())
+	site := addSite(t, db, "harbor")
+	mapped := rangeBan(2, "192.0.2.0/24")
+	mapped.First, mapped.Last = addr("::ffff:192.0.2.0"), addr("::ffff:192.0.2.255")
+	put(t, db, site, true, rangeBan(1, "::/80"), mapped)
+	for a, want := range map[string][]int64{"::1:2:3": {1}, "::1:0:0:0": nil, "192.0.2.9": {2}} {
+		if got := at(t, db, site, a); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", a, got, want)
+		}
 	}
 }

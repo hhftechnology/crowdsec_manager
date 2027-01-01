@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// ErrUnknownScope means a ban is about something other than an address, a range, a country or an AS.
-// CrowdSec lets people invent scopes, so a caller can skip such a ban, say so, and go on.
-var ErrUnknownScope = errors.New("unknown scope")
+// ErrBadBan means a ban cannot be stored as it is. The text around it names the field. It is also
+// the answer to a scope other than ip, range, country and as: CrowdSec lets people invent scopes.
+var ErrBadBan = errors.New("cannot store this ban")
 
 // The numbers that the schema gives to scopes.
 const (
@@ -29,8 +29,9 @@ const maxBansAt = 1000
 type Ban struct {
 	ID    int64  // CrowdSec's own number, unique per site only
 	Scope string // ip, range, country or as; upper and lower case are the same
-	// First and Last are the ends of the range. For an ip they are equal, for a country or an AS
-	// they are ignored. An IPv4 address inside IPv6 is stored as IPv4, and a zone is dropped.
+	// First and Last are the ends of one network, or the same address twice. CrowdSec also sends
+	// networks with the scope ip: those are stored as a range. For a country or an AS the ends are
+	// ignored. IPv4 inside IPv6 is stored as IPv4 when both ends are, and a zone is dropped.
 	First, Last            netip.Addr
 	Value                  string // the country or the AS number; ignored for ip and range
 	Action, Reason, Origin string
@@ -47,7 +48,9 @@ type row struct {
 }
 
 // wrong is the error for a field that cannot be stored.
-func (b Ban) wrong(field, why string) error { return fmt.Errorf("ban %d: %s %s", b.ID, field, why) }
+func (b Ban) wrong(field, why string) error {
+	return fmt.Errorf("ban %d: %s %s: %w", b.ID, field, why, ErrBadBan)
+}
 
 // check returns the ban as it is stored, or an error that names the wrong field.
 func (b Ban) check() (row, error) {
@@ -68,11 +71,13 @@ func (b Ban) check() (row, error) {
 	case "as":
 		r.scope = scopeAS
 	default:
-		return row{}, fmt.Errorf("ban %d: Scope %q: %w", b.ID, b.Scope, ErrUnknownScope)
+		return row{}, b.wrong("Scope", fmt.Sprintf("%q is unknown", b.Scope))
 	}
 	if r.scope == scopeIP || r.scope == scopeRange {
 		var err error
-		r.first, r.last, err = b.ends(r.scope == scopeIP)
+		if r.first, r.last, err = b.ends(); r.first != r.last {
+			r.scope = scopeRange
+		}
 		return r, err
 	}
 	if b.Value == "" {
@@ -83,8 +88,11 @@ func (b Ban) check() (row, error) {
 }
 
 // ends returns the first and last address as they are stored.
-func (b Ban) ends(single bool) (first, last netip.Addr, err error) {
-	first, last = plain(b.First), plain(b.Last)
+func (b Ban) ends() (first, last netip.Addr, err error) {
+	first, last = b.First.WithZone(""), b.Last.WithZone("")
+	if first.Is4In6() && last.Is4In6() { // the last address of ::/80 looks like IPv4 too, but the first does not
+		first, last = first.Unmap(), last.Unmap()
+	}
 	switch {
 	case !first.IsValid():
 		err = b.wrong("First", "is not an address")
@@ -94,16 +102,11 @@ func (b Ban) ends(single bool) (first, last netip.Addr, err error) {
 		err = b.wrong("Last", "is of another family than First")
 	case last.Less(first):
 		err = b.wrong("Last", "is before First")
-	case single && first != last:
-		err = b.wrong("Last", "differs from First, but an ip is one address")
 	case !oneNetwork(first, last):
 		err = b.wrong("Last", "does not end the network that starts at First")
 	}
 	return first, last, err
 }
-
-// plain makes equal addresses equal: 192.0.2.1 and ::ffff:192.0.2.1%eth0 are the same.
-func plain(a netip.Addr) netip.Addr { return a.Unmap().WithZone("") }
 
 // oneNetwork reports whether the addresses are the ends of one CIDR network. BansAt depends on it.
 func oneNetwork(first, last netip.Addr) bool {
@@ -125,7 +128,7 @@ func (db *DB) BansAt(ctx context.Context, site int64, a netip.Addr, now time.Tim
 	if !a.IsValid() {
 		return nil, errors.New("look up bans: no address")
 	}
-	bans, err := db.bansAt(ctx, site, plain(a), now)
+	bans, err := db.bansAt(ctx, site, a.Unmap().WithZone(""), now)
 	if err == nil && len(bans) == 0 {
 		err = checkSite(ctx, db.read, site) // "not banned" would be a wrong answer for a site that is not there
 	}

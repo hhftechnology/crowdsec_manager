@@ -27,6 +27,11 @@ var (
 	ErrSlugTaken = errors.New("another site already uses this slug")
 )
 
+// maxLogFile is how large the -wal file may stay after a large transaction, in bytes. Storing a million
+// bans, 1,000 at a time, needed 8 MB. With twice that, usual writes reuse the file, and only what a
+// rare large one added is given back.
+const maxLogFile = 16 << 20
+
 //go:embed migrations/*.sql
 var migrations embed.FS
 
@@ -37,7 +42,7 @@ type DB struct {
 	read      *sql.DB
 
 	mu      sync.Mutex
-	writers map[int64]writerState // by site; never more entries than there are sites
+	writers map[int64]writerState // by site; a few bytes for each site used since the start
 }
 
 // Open opens manager.db in dir, creates it when it is missing, and brings it up to date.
@@ -86,6 +91,10 @@ func openWith(ctx context.Context, dir string, from fs.FS) (_ *DB, err error) {
 	settings.Set("_txlock", "immediate")
 	if db.write, err = connect(db.path, settings, 1); err != nil {
 		return nil, err
+	}
+	// The driver has no setting for this. It stays, because the only writing connection is never replaced.
+	if _, err := db.write.ExecContext(ctx, fmt.Sprintf("PRAGMA journal_size_limit = %d", maxLogFile)); err != nil {
+		return nil, fmt.Errorf("open %s: %w", db.path, err)
 	}
 	if err := db.migrate(ctx, steps); err != nil {
 		return nil, err

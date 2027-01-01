@@ -191,6 +191,9 @@ func TestFailedBackupKeepsTheOldOne(t *testing.T) {
 	if after, err := os.ReadFile(path); err != nil || !slices.Equal(after, before) {
 		t.Errorf("the good backup was lost: %v", err)
 	}
+	if _, err := os.Stat(path + ".part"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a failed backup left half a file: %v", err)
+	}
 	// Half a file from a program that was killed must not be in the way.
 	if err := os.WriteFile(path+".part", []byte("half"), 0o644); err != nil {
 		t.Fatal(err)

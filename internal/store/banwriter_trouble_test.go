@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,5 +128,109 @@ func TestDiskFull(t *testing.T) {
 	}
 	if got := stored(t, db, site); len(got) < 1500 || got[0] != 1 || got[1499] != 1500 {
 		t.Errorf("only %d bans are left", len(got))
+	}
+}
+
+// A commit can reach the disk and still report an error. Here the failed write is followed by what such a
+// commit would have left: a ban with a higher number. The next full answer must count on from there.
+func TestHighestNumberIsLookedUpAfterAFailure(t *testing.T) {
+	db := open(t, t.TempDir())
+	site := addSite(t, db, "harbor")
+	put(t, db, site, true, many(1, 2)...)
+	w := writer(t, db, site, true)
+	if _, err := db.write.ExecContext(t.Context(), "CREATE TEMP TRIGGER fail BEFORE INSERT ON main.decision BEGIN SELECT RAISE(ABORT, 'made to fail'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(w.Put(t.Context(), ipBan(3, "192.0.2.3")), w.Commit(t.Context())); err == nil {
+		t.Fatal("the write did not fail")
+	}
+	if _, err := db.write.ExecContext(t.Context(), "DROP TRIGGER fail; UPDATE decision SET sync = 9 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, db, site, true, ipBan(2, "192.0.2.2"))
+	if got := stored(t, db, site); !slices.Equal(got, []int64{2}) {
+		t.Errorf("stored %v, want only 2", got)
+	}
+}
+
+func TestSiteDeletedMeanwhile(t *testing.T) {
+	db := open(t, t.TempDir())
+	for name, bans := range map[string][]Ban{"no bans": nil, "bans": many(1, 2)} {
+		t.Run(name, func(t *testing.T) {
+			site := addSite(t, db, "harbor")
+			w := writer(t, db, site, true)
+			for _, b := range bans {
+				if err := w.Put(t.Context(), b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.write.ExecContext(t.Context(), "DELETE FROM site WHERE id = ?", site); err != nil {
+				t.Fatal(err)
+			}
+			if next := addSite(t, db, "harbor"); next == site {
+				t.Errorf("a new site got the number of the old one, %d", site)
+			}
+			if err := w.Commit(t.Context()); !errors.Is(err, ErrNoSite) {
+				t.Errorf("got %v, want ErrNoSite", err)
+			}
+			if _, err := db.write.ExecContext(t.Context(), "DELETE FROM site"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// One large transaction must not leave its size on the disk for good.
+func TestLogFileShrinks(t *testing.T) {
+	dir := t.TempDir()
+	db := open(t, dir)
+	size := func() int64 {
+		info, err := os.Stat(filepath.Join(dir, "manager.db-wal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	if _, err := db.write.ExecContext(t.Context(), "INSERT INTO word (text) VALUES (hex(zeroblob(?)))", maxLogFile); err != nil {
+		t.Fatal(err)
+	}
+	if n := size(); n <= maxLogFile {
+		t.Fatalf("the log file has only %d bytes, the test needs more", n)
+	}
+	addSite(t, db, "harbor")
+	if n := size(); n > maxLogFile {
+		t.Errorf("the log file still has %d bytes, want at most %d", n, maxLogFile)
+	}
+}
+
+// endingContext ends after it was asked a number of times, so that a test can stop in the middle of a transaction.
+type endingContext struct {
+	context.Context
+	left atomic.Int64
+}
+
+func (c *endingContext) Err() error {
+	if c.left.Add(-1) < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestCancelledHalfwayThroughAWrite(t *testing.T) {
+	db := open(t, t.TempDir())
+	site := addSite(t, db, "harbor")
+	w := writer(t, db, site, false)
+	for _, b := range many(1, 500) {
+		if err := w.Put(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := &endingContext{Context: t.Context()}
+	ctx.left.Store(100)
+	if err := w.Commit(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
+	if got := stored(t, db, site); got != nil {
+		t.Errorf("%d bans of a cancelled list were stored", len(got))
 	}
 }
