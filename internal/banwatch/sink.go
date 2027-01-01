@@ -30,7 +30,7 @@ type sink struct {
 
 	bans           *store.BanWriter
 	full, done     bool
-	arrived        int // decisions of any kind
+	arrived        int // bans in the answer, also those left out
 	added, removed int
 	leftOutBans    int
 	firstLeftOut   error
@@ -114,6 +114,13 @@ func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 	return nil
 }
 
+// Skip implements crowdsec.Sink.
+func (s *sink) Skip(_ context.Context, problem *crowdsec.DecisionError) {
+	defer s.busy()()
+	s.arrived++
+	s.leaveOut(problem)
+}
+
 // Delete implements crowdsec.Sink.
 func (s *sink) Delete(ctx context.Context, id int64) error {
 	defer s.busy()()
@@ -131,7 +138,6 @@ func (s *sink) Commit(ctx context.Context) error {
 		if err := s.believe(s.arrived); err != nil {
 			return s.keep(err)
 		}
-		s.removed = 0 // CrowdSec adds a list of old bans, which says nothing about ours
 	}
 	if err := s.bans.Commit(ctx); err != nil {
 		return s.keep(&storeError{err})

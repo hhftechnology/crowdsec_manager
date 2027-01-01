@@ -45,7 +45,10 @@ func refused(err error) bool {
 // only add to its load.
 func network(err error) bool {
 	if _, ours := errors.AsType[*storeError](err); ours {
-		return false // a full disk, or ctx that ended while we wrote
+		return false // such as a full disk
+	}
+	if _, command := errors.AsType[*crowdsec.CommandError](err); command {
+		return false // making a key failed, and then no other command will do better
 	}
 	_, isNet := errors.AsType[net.Error](err)
 	return isNet || errors.Is(err, errSilent) || errors.Is(err, errTooLong) ||
@@ -55,6 +58,7 @@ func network(err error) bool {
 // explain says what is wrong in words for the person who runs the server. The same trouble always
 // gives the same text, so that it is told once: ports of our own side change with each try.
 func explain(err error) string {
+	_, command := errors.AsType[*crowdsec.CommandError](err)
 	status, answered := errors.AsType[*crowdsec.StatusError](err)
 	_, ours := errors.AsType[*storeError](err)
 	switch op, isOp := errors.AsType[*net.OpError](err); {
@@ -66,7 +70,7 @@ func explain(err error) string {
 		return fmt.Sprintf("CrowdSec has a problem of its own (answer %d). Its log says more. Trying again.", status.Code)
 	case answered:
 		return fmt.Sprintf("This does not look like CrowdSec's API (answer %d). Check CSM_CROWDSEC_URL.", status.Code)
-	case ours, errors.Is(err, errSilent), errors.Is(err, errTooLong):
+	case ours, command, errors.Is(err, errSilent), errors.Is(err, errTooLong):
 		return err.Error()
 	case isOp:
 		return fmt.Sprintf("CrowdSec can't be reached: %s: %v", op.Op, op.Err)

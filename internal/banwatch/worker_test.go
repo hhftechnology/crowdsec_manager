@@ -389,7 +389,8 @@ func TestSlowListMayFinish(t *testing.T) {
 				for i := range tt.minutes * 2 {
 					all = append(all, fmt.Sprintf("%d 192.0.2.%d 4h", i+1, i+1))
 				}
-				text := strings.SplitAfter(bans(t, all), "}") // one ban every 30 s
+				text := strings.SplitAfter(strings.TrimSuffix(bans(t, all), "}"), "}") // one ban every 30 s
+				text[len(text)-1] += "}"
 				l := &lapi{}
 				l.answer = func(n int, r *http.Request) (*http.Response, error) {
 					if n > 1 {

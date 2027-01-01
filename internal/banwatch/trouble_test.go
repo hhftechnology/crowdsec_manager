@@ -348,6 +348,45 @@ func TestOurOwnWorkIsNotSilence(t *testing.T) {
 	})
 }
 
+// What CrowdSec's package could not read is logged once and counts as a ban of the answer.
+func TestUnreadableBansAreLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lapi{}
+		l.answer = func(n int, _ *http.Request) (*http.Response, error) {
+			if n == 2 {
+				return status(500), nil
+			}
+			if n > 3 {
+				return answer(idle), nil
+			}
+			return answer(bans(t, []string{"1 192.0.2.1 9h", "2 nonsense 9h", "3 nonsense 9h"})), nil
+		}
+		f := newFixture(t, openStore(t), "harbor", l)
+		f.start()
+		f.sleep(time.Minute)
+		f.banned(true, "192.0.2.1")
+		if n := strings.Count(f.logs.String(), "bans left out"); n != 1 || !strings.Contains(f.logs.String(), "nonsense") {
+			t.Errorf("%d lines: %s", n, f.logs.String())
+		}
+	})
+}
+
+// A key that can't be made is no failure of the stream: lists need the same way to CrowdSec.
+func TestNoKeyIsNoFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, openStore(t), "harbor", &lapi{})
+		f.w.Pull = func(context.Context, crowdsec.Sink) error {
+			return fmt.Errorf("make a key: %w", &crowdsec.CommandError{Command: "bouncers add", Message: "no Docker", Err: refusedConnection()})
+		}
+		f.start()
+		f.sleep(10 * time.Minute)
+		f.wantStates(StateFull)
+		if p := f.last().Problem; !strings.Contains(p, "no Docker") || len(f.changes) != 2 {
+			t.Errorf("told %+v", f.changes)
+		}
+	})
+}
+
 // Neither nothing nor changes may pass for everything.
 func TestUnfinishedAnswers(t *testing.T) {
 	for name, pull := range map[string]func(context.Context, crowdsec.Sink) error{
