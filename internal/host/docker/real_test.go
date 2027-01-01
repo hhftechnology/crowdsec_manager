@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -204,10 +205,9 @@ func TestRealExec(t *testing.T) {
 
 func TestRealServiceAndLogs(t *testing.T) {
 	c := realClient(t)
-	const script = `trap "echo reloaded" HUP; echo out; echo err >&2; while :; do sleep 0.1; done`
 	for name, tty := range map[string]bool{"frames": false, "terminal": true} {
 		t.Run(name, func(t *testing.T) {
-			args := []string{"alpine", "sh", "-c", script}
+			args := []string{"alpine", "sh", "-c", "echo out; echo err >&2; exec sleep 300"}
 			if tty {
 				args = append([]string{"-t"}, args...)
 			}
@@ -223,11 +223,22 @@ func TestRealServiceAndLogs(t *testing.T) {
 				t.Fatal(err)
 			}
 			readUntil(t, r, "err")
+			// What the container writes now must arrive while we follow.
+			later := []string{"tee", "/proc/1/fd/1"}
+			if err := c.exec(t.Context(), box, "0", later, strings.NewReader("later\n"), nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			readUntil(t, r, "later")
+			_ = r.Close()
+
+			// Docker's own record shows the signal. A trap in the container would not do: when
+			// Docker was started with SIGHUP ignored, some containers inherit that.
 			if _, err := c.Service(t.Context(), box, host.ActionReload); err != nil {
 				t.Error(err)
 			}
-			readUntil(t, r, "reloaded")
-			_ = r.Close()
+			if got := signals(t, box); got != "1" {
+				t.Errorf("reload sent signals %q, want 1", got)
+			}
 
 			after, err := c.Service(t.Context(), box, host.ActionRestart)
 			if err != nil || !after.Running || !after.Since.After(before.Since) {
@@ -243,6 +254,19 @@ func TestRealServiceAndLogs(t *testing.T) {
 			_ = r.Close()
 		})
 	}
+}
+
+// signals lists the signals Docker sent to a container so far.
+func signals(t *testing.T, box string) string {
+	t.Helper()
+	now := time.Now() // to the nanosecond: "0s" would leave out the current second
+	until := fmt.Sprintf("%d.%09d", now.Unix(), now.Nanosecond())
+	out, err := exec.Command("docker", "events", "--since", "10m", "--until", until,
+		"--filter", "container="+box, "--filter", "event=kill", "--format", "{{.Actor.Attributes.signal}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func readUntil(t *testing.T, r io.Reader, want string) {
