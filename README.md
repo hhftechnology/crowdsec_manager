@@ -9,8 +9,10 @@ Version 3 is one image for every setup, with or without Pangolin. The `:independ
 | If you run | Until version 3 is released | After that |
 |---|---|---|
 | `hhftechnology/crowdsec-manager:independent` | Stay on it. Do not switch to `latest` yet: today that is version 2 for Pangolin | `hhftechnology/crowdsec-manager:latest` |
+| `ghcr.io/hhftechnology/crowdsec_manager:independent` | The same | `ghcr.io/hhftechnology/crowdsec_manager:latest` |
 
-The same holds for `ghcr.io/hhftechnology/crowdsec_manager` on GitHub. The image names stay the same. 
+The image names stay the same.
+
 ### Moving to version 3, once it is released
 
 Version 3 is a fresh install. It does not read the data of version 2.

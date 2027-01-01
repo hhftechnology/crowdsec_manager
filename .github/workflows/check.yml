@@ -1,5 +1,5 @@
 # Runs on every pull request. Same targets as on a developer's machine.
-# Actions are pinned to a full commit, and an update bot should move the pins.
+# Actions are pinned to a full commit.
 name: Check
 on:
   pull_request:
