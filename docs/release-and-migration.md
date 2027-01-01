@@ -4,7 +4,7 @@
 ```mermaid
 flowchart LR
   A[Branch] --> B[Pull request into v3] --> C{Checks and<br/>independent review}
-  C -- pass --> D[Merged by the owner] --> E[Test image] --> F[Release candidate<br/>with report]
+  C -- pass --> D[Merged into v3] --> E[Test image] --> F[Release candidate<br/>with report]
   F --> G{Owner} -- approves --> H[Signed image, notes, tags] --> I{Starts and<br/>bans?}
   I -- yes --> J[latest]
   I -- no --> K[latest stays on the old one,<br/>owner is told]

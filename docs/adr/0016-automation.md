@@ -6,7 +6,7 @@ Status: decided by the owner in part. Approved with the whole design on 1 Januar
 Delivery should be automatic, but the product can lock people out.
 
 ## Decision
-Pull requests merge into `v3` when all checks and an independent review pass. The owner approves each release. Changes to sign-in, the helper, migrations, workflows and hooks also need the owner. For now the owner merges every pull request (owner, 1 January 2027).
+Pull requests merge into `v3` when all checks and an independent review pass. The owner approves each release. Changes to sign-in, the helper, migrations, workflows and hooks also need the owner. Agents do the merging into `v3` and do not ask each time (owner, 1 January 2027).
 
 ## Not chosen
 Release on every merge. A person reviews everything.

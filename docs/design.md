@@ -358,7 +358,7 @@ A test is never skipped or weakened to get a pass. Known bugs get failing tests 
 
 ## 8. Automation
 
-- Flow: short branch → pull request into `v3` → all checks pass and an independent agent review → the owner merges (for now every pull request, 1 January 2027) → test image from `v3`.
+- Flow: short branch → pull request into `v3` → all checks pass and an independent agent review → an agent merges it into `v3` without asking each time (owner, 1 January 2027) → test image from `v3`.
 - **Release:** automation prepares the version, changelog and full test report. **The owner approves and merges `v3` into `dev`; nothing goes into `main`.** Publishing, signing, SBOM, tags and notes then run on their own.
 - A failed post-publish check stops promotion to `latest` and alerts the owner; the previous digest stays current.
 - Changes to auth, the helper protocol, migrations, workflows or hooks also need the owner's approval before merging **(our call)**.
