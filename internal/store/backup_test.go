@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -81,5 +82,58 @@ func TestBackupOverALinkedDatabaseIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(elsewhere, "real.db-journal")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a refused backup was written: %v", err)
+	}
+}
+
+// Read as text, lnk/../manager.db is beside lnk. The system follows lnk first and ends up in the data folder.
+// The checked path and the written path must be the same one: here the file beside lnk.
+func TestBackupThroughALinkAndBack(t *testing.T) {
+	for _, name := range []string{"manager.db", "manager.db-wal"} {
+		for _, absolute := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, absolute %v", name, absolute), func(t *testing.T) {
+				top := t.TempDir()
+				dir := filepath.Join(top, "data")
+				db := open(t, dir)
+				site := addSite(t, db, "harbor")
+				put(t, db, site, true, many(1, 100)...)
+				if err := os.Mkdir(filepath.Join(dir, "inner"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "inner"), filepath.Join(top, "lnk")); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir(top)
+				path := "lnk/../" + name // not filepath.Join, which would clean it
+				if absolute {
+					path = top + "/" + path
+				}
+				live, err := os.Stat(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Backup(t.Context(), path); err != nil {
+					t.Fatal(err)
+				}
+				if now, err := os.Stat(filepath.Join(dir, name)); err != nil || !os.SameFile(live, now) {
+					t.Fatalf("the live %s was replaced: %v", name, err)
+				}
+				if info, err := os.Stat(filepath.Join(top, name)); err != nil || info.Size() == 0 {
+					t.Errorf("no backup beside the link: %v", err)
+				}
+
+				put(t, db, site, true, many(51, 2000)...)
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				db = open(t, dir)
+				if got := stored(t, db, site); len(got) != 2000 || got[0] != 51 {
+					t.Errorf("%d bans after reopening, want 2000", len(got))
+				}
+				var health string
+				if err := db.write.QueryRowContext(t.Context(), "PRAGMA integrity_check").Scan(&health); err != nil || health != "ok" {
+					t.Errorf("integrity_check: %q, %v", health, err)
+				}
+			})
+		}
 	}
 }

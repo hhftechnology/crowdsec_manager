@@ -21,6 +21,11 @@ func (db *DB) Backup(ctx context.Context, path string) error {
 }
 
 func (db *DB) backup(ctx context.Context, path string) (err error) {
+	// Once, for the checks and for writing: this takes lnk/.. as text, but the system would follow lnk.
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return err
+	}
 	part := path + ".part" // a fixed name, so a program that is killed again and again leaves one file
 	for _, target := range []string{path, part} {
 		if err := db.refuseOwnFile(target); err != nil {
@@ -62,11 +67,8 @@ func (db *DB) backup(ctx context.Context, path string) (err error) {
 // refuseOwnFile keeps a backup from replacing the open database: SQLite would go on writing to the
 // old file and mix it with the new one. Names are compared after following links, because some of
 // these files come and go, and the files themselves, because one file can have several names.
+// path must be absolute and clean, and the same one that is written later.
 func (db *DB) refuseOwnFile(path string) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
 	folder, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return err
