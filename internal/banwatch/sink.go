@@ -13,24 +13,22 @@ import (
 )
 
 const (
-	// silence is how long nothing may arrive, and longestAnswer how long an answer may take in all.
+	// longestSilence is how long nothing may arrive, and longestAnswer how long an answer may take in all.
 	// One limit for both would be too long for a site that hangs or too short for a million bans.
-	silence       = time.Minute
-	longestAnswer = 10 * time.Minute
-
-	// shortAnswers is how often a full answer has to be too short before we believe it.
-	shortAnswers = 3
+	longestSilence = time.Minute
+	longestAnswer  = 10 * time.Minute
 )
 
 // sink stores one answer. CrowdSec's package calls it for each ban as it arrives.
 type sink struct {
 	*follower
 	needAll bool // refuse an answer that holds only changes
-	quiet   *time.Timer
+	quiet   *silence
 
 	bans           *store.BanWriter
 	full, done     bool
-	arrived        int // bans in the answer, also those left out
+	inForce        int  // bans we held when a full answer began
+	believed       bool // the answer is short, but has been for long
 	added, removed int
 	leftOutBans    int
 	firstLeftOut   error
@@ -43,8 +41,9 @@ func (s *sink) receive(ctx context.Context, from func(context.Context, crowdsec.
 	defer cancel(nil)
 	whole := time.AfterFunc(longestAnswer, func() { cancel(errTooLong) })
 	defer whole.Stop()
-	s.quiet = time.AfterFunc(silence, func() { cancel(errSilent) })
-	defer func() { s.quiet.Stop() }()
+	s.quiet = &silence{timer: time.AfterFunc(longestSilence, func() { cancel(errSilent) })}
+	defer func() { _ = s.quiet.work() }() // stops its clock for good
+	ctx = context.WithValue(ctx, silenceKey{}, s.quiet)
 
 	err := from(ctx, s)
 	if s.bans != nil {
@@ -64,13 +63,6 @@ func (s *sink) receive(ctx context.Context, from func(context.Context, crowdsec.
 	return err
 }
 
-// busy stops the clock for silence while we work: a slow disk of ours is not a silent CrowdSec.
-// The returned function starts it anew, because something has just arrived.
-func (s *sink) busy() func() {
-	s.quiet.Stop()
-	return func() { s.quiet.Reset(silence) }
-}
-
 func (s *sink) keep(err error) error {
 	if err != nil {
 		s.broken = err
@@ -80,11 +72,17 @@ func (s *sink) keep(err error) error {
 
 // Begin implements crowdsec.Sink.
 func (s *sink) Begin(ctx context.Context, full bool) error {
-	defer s.busy()()
+	defer s.quiet.work()()
 	if s.needAll && !full {
 		return s.keep(errNotEverything)
 	}
 	s.full = full
+	if full {
+		var err error
+		if s.inForce, err = s.Store.BansInForce(ctx, s.Site.ID, time.Now()); err != nil {
+			return s.keep(&storeError{err})
+		}
+	}
 	bans, err := s.Store.WriteBans(ctx, s.Site.ID, full)
 	if err != nil {
 		return s.keep(&storeError{err})
@@ -97,8 +95,7 @@ func (s *sink) Begin(ctx context.Context, full bool) error {
 // own clock, so a wrong clock at CrowdSec does not matter. CrowdSec works that time out while it
 // writes the answer, so now is right also for the last ban of a long list.
 func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
-	defer s.busy()()
-	s.arrived++
+	defer s.quiet.work()()
 	err := s.bans.Put(ctx, toBan(d, time.Now()))
 	if errors.Is(err, store.ErrBadBan) {
 		s.leaveOut(err)
@@ -113,14 +110,13 @@ func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 
 // Skip implements crowdsec.Sink.
 func (s *sink) Skip(_ context.Context, problem *crowdsec.DecisionError) {
-	defer s.busy()()
-	s.arrived++
+	defer s.quiet.work()()
 	s.leaveOut(problem)
 }
 
 // Delete implements crowdsec.Sink.
 func (s *sink) Delete(ctx context.Context, id int64) error {
-	defer s.busy()()
+	defer s.quiet.work()()
 	if err := s.bans.Delete(ctx, id); err != nil {
 		return s.keep(&storeError{err})
 	}
@@ -130,9 +126,10 @@ func (s *sink) Delete(ctx context.Context, id int64) error {
 
 // Commit implements crowdsec.Sink.
 func (s *sink) Commit(ctx context.Context) error {
-	defer s.busy()()
+	defer s.quiet.work()()
 	if s.full {
-		if err := s.believe(s.arrived); err != nil {
+		var err error
+		if s.believed, err = s.doubt.believe(s.added, s.inForce, time.Now()); err != nil {
 			return s.keep(err)
 		}
 	}
@@ -140,21 +137,6 @@ func (s *sink) Commit(ctx context.Context) error {
 		return s.keep(&storeError{err})
 	}
 	s.done = true
-	return nil
-}
-
-// believe refuses a full answer that is empty or less than half as long as the last one, until it
-// came three times in a row. When CrowdSec can't read its own database, it ends its list early,
-// but properly and with status 200. Taking that for the truth would remove bans that are in force.
-func (f *follower) believe(bans int) error {
-	if (bans > 0 || f.held == 0) && 2*bans >= f.held {
-		f.short = 0
-		return nil
-	}
-	if f.short++; f.short < shortAnswers {
-		return errShort
-	}
-	f.short = 0
 	return nil
 }
 

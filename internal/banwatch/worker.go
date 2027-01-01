@@ -3,6 +3,7 @@ package banwatch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -51,6 +52,8 @@ type Worker struct {
 	Site store.Site
 	// Pull asks the stream for changes, or for everything after it failed. It is Stream.Pull.
 	Pull func(ctx context.Context, s crowdsec.Sink) error
+	// Reset makes the next Pull ask for everything. The worker wants that now and then, to find what was missed.
+	Reset func()
 	// Full and Recent get all bans, or those since some time, without the stream.
 	Full   func(ctx context.Context, s crowdsec.Sink) error
 	Recent func(ctx context.Context, since time.Duration, s crowdsec.Sink) error
@@ -120,10 +123,7 @@ func (w *Worker) pause(usual, watched time.Duration) time.Duration {
 
 // Run follows the site until ctx ends. Call it once. It starts no goroutine that outlives it.
 func (w *Worker) Run(ctx context.Context) {
-	f := &follower{Worker: w, log: w.Log.With("site", w.Site.Slug), needAll: true, held: unknown}
-	if w.Site.Seen.IsZero() {
-		f.held = 0 // never reached before, so we can't have any
-	}
+	f := &follower{Worker: w, log: w.Log.With("site", w.Site.Slug), needAll: true}
 	f.tell(Change{State: StateFull})
 	for ctx.Err() == nil && f.state != StateStopped {
 		if f.state == StateFallback {
@@ -150,19 +150,21 @@ type follower struct {
 	seen     time.Time // when the last contact was noted
 	leftOut  string    // what was last logged about bans left out
 
-	held  int // bans in the last full answer, or unknown
-	short int // full answers in a row that were too short to believe
+	doubt  doubt
+	checks checks
+	stream string // in fallback, what is wrong with the stream
 }
-
-const unknown = -1
 
 // follow gets one answer from the stream and then waits.
 func (f *follower) follow(ctx context.Context) {
-	if f.stream(ctx) {
+	if !f.needAll && !time.Now().Before(f.checks.next) {
+		f.Reset()
+		f.needAll = true
+	}
+	if err := f.askStream(ctx); err == nil {
 		f.sleep(ctx, f.pauseFrom(time.Now(), usualPause, watchedPause))
 	} else if f.state == StateFull {
-		f.tries++
-		f.sleep(ctx, f.waitFrom(time.Now()))
+		f.sleep(ctx, f.waitAfter(err))
 	}
 }
 
@@ -174,13 +176,16 @@ func (f *follower) fallBack(ctx context.Context) {
 	for f.state == StateFallback && ctx.Err() == nil {
 		switch now := time.Now(); {
 		case !now.Before(streamAt):
-			f.stream(ctx)
+			_ = f.askStream(ctx) // the state says whether it went well
 			streamAt = time.Now().Add(streamPause)
 		case !now.Before(listAt()):
 			failed := f.tries > 0
-			if !f.list(ctx) {
-				f.tries++
-				listAt = f.waitFrom(time.Now())
+			if err := f.askCscli(ctx); err != nil {
+				listAt = f.waitAfter(err)
+				if hung(err) {
+					// The command goes on in the container, where nothing of ours can end it.
+					listAt = f.pauseFrom(time.Now(), fallbackPause, fallbackPause)
+				}
 				break
 			}
 			listAt = f.pauseFrom(time.Now(), fallbackPause, fallbackWatchedPause)
@@ -205,14 +210,18 @@ func (f *follower) pauseFrom(end time.Time, usual, watched time.Duration) func()
 	return func() time.Time { return end.Add(f.pause(usual, watched)) }
 }
 
-// waitFrom gives the time of the next try after a failure.
-func (f *follower) waitFrom(end time.Time) func() time.Time {
+// waitAfter gives the time of the next try after a failure.
+func (f *follower) waitAfter(err error) func() time.Time {
+	f.tries++
 	random := f.random
 	if random == nil {
 		random = rand.Float64
 	}
 	wait := min(firstWait<<min(f.tries-1, 10), longestWait)
-	at := end.Add(wait + time.Duration(float64(wait)*moreWait*random()))
+	if errors.Is(err, errShort) {
+		wait = doubtPause
+	}
+	at := time.Now().Add(wait + time.Duration(float64(wait)*moreWait*random()))
 	return func() time.Time { return at }
 }
 
@@ -235,26 +244,26 @@ func (f *follower) sleep(ctx context.Context, due func() time.Time) {
 	}
 }
 
-// stream asks the stream once and reports whether that went well.
-func (f *follower) stream(ctx context.Context) bool {
+// askStream asks the stream once.
+func (f *follower) askStream(ctx context.Context) error {
 	s := &sink{follower: f, needAll: f.needAll}
 	start := time.Now()
 	if err := s.receive(ctx, f.Pull); err != nil {
 		f.needAll = true
-		if f.state == StateFallback && network(err) {
-			return false // that is known, and the lists may be fine
-		}
 		f.failed(ctx, err)
-		return false
+		return err
 	}
 	f.needAll, f.lost = false, 0
 	f.complete = start
+	if s.full {
+		f.checks.had(time.Now(), s.believed)
+	}
 	f.succeeded(ctx, start, StateFollowing, s)
-	return true
+	return nil
 }
 
-// list asks cscli once, for everything when removals are due, and reports whether that went well.
-func (f *follower) list(ctx context.Context) bool {
+// askCscli asks cscli once, for everything when removals are due.
+func (f *follower) askCscli(ctx context.Context) error {
 	start := time.Now()
 	everything := f.complete.IsZero() || start.Sub(f.complete) >= everythingPause
 	s := &sink{follower: f, needAll: everything}
@@ -268,27 +277,24 @@ func (f *follower) list(ctx context.Context) bool {
 		if tooManyChanges(err) {
 			f.complete = time.Time{} // so the next list is a full one
 		}
-		f.failed(ctx, err)
-		return false
+		f.listFailed(ctx, err)
+		return err
 	}
 	if everything {
 		f.complete = start
 	}
+	if s.believed {
+		f.checks.had(time.Now(), true)
+	}
 	f.succeeded(ctx, start, StateFallback, s)
-	return true
+	return nil
 }
 
 func (f *follower) succeeded(ctx context.Context, start time.Time, state State, s *sink) {
 	f.tries, f.good = 0, start
-	switch {
-	case s.full:
-		f.held = s.arrived
-	case s.added > 0 && f.held == 0:
-		f.held = unknown
-	}
 	problem := ""
 	if state == StateFallback {
-		problem = problemFallback
+		problem = inFallback(f.stream)
 	}
 	f.tell(Change{State: state, Everything: s.full, Added: s.added, Removed: s.removed, Problem: problem})
 	f.note(ctx)
@@ -306,25 +312,45 @@ func (f *follower) note(ctx context.Context) {
 	}
 }
 
-// failed decides what comes after an error.
+// failed decides what comes after an error of the stream.
 func (f *follower) failed(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		return // we were told to stop, which is no failure
 	}
-	state := f.state
+	trouble := explain(err)
 	switch {
 	case refused(err):
-		state = StateStopped
+		f.tell(Change{State: StateStopped, Problem: trouble})
+		return
 	case f.state == StateFallback:
-	case network(err):
-		state = StateFull
-		if f.lost++; f.lost >= networkTries {
-			state, f.lost = StateFallback, 0
+		// Only news if the lists are fine. Otherwise people were told what is wrong with those.
+		if before := inFallback(f.stream); f.problem == before {
+			f.tell(Change{State: StateFallback, Problem: inFallback(trouble)})
 		}
-	default:
-		state, f.lost = StateFull, 0
+		f.stream = trouble
+		return
+	case !errors.Is(err, errShort):
+		f.doubt.clear()
 	}
-	f.tell(Change{State: state, Problem: explain(err)})
+	if !network(err) {
+		f.lost = 0
+	} else if f.lost++; f.lost >= networkTries {
+		f.stream = trouble
+		f.tell(Change{State: StateFallback, Problem: inFallback(trouble)})
+		return
+	}
+	f.tell(Change{State: StateFull, Problem: trouble})
+}
+
+// listFailed tells what is wrong with cscli. The state stays, because there is no other way left.
+func (f *follower) listFailed(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if !errors.Is(err, errShort) {
+		f.doubt.clear()
+	}
+	f.tell(Change{State: StateFallback, Problem: explain(err)})
 }
 
 // tell passes a change on when there is one. Only a new state or problem is worth a line in the log.

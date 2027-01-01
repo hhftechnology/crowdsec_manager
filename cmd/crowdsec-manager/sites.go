@@ -32,13 +32,12 @@ const (
 	// stopTimeout is for workers that do not stop. Usually they have by the time the web server has.
 	stopTimeout = 5 * time.Second
 
-	// everythingAfter is how long changes alone are trusted. When CrowdSec can't read its database, its
-	// list ends early but looks complete, and then nobody would ever send us the missing bans.
-	everythingAfter = 24 * time.Hour
-
 	// The oldest CrowdSec that we try each release with is 1.7.
 	oldestMajor, oldestMinor = 1, 7
 )
+
+// workerMaker prepares the workers of all sites.
+type workerMaker func(context.Context, platform.Config, *store.DB, *slog.Logger) ([]*banwatch.Worker, error)
 
 // siteWorkers makes a worker for each site that is followed. Until sites can be added by hand, that is
 // the one in the settings. Other rows in the database are left as they are.
@@ -55,12 +54,12 @@ func siteWorkers(ctx context.Context, cfg platform.Config, db *store.DB, log *sl
 	if err != nil {
 		return nil, err
 	}
-	cscli := crowdsec.NewCscli(host.Target{Host: engine, Name: cfg.CrowdSecContainer}, listTimeout)
+	cscli := crowdsec.NewCscli(banwatch.HearOutput(host.Target{Host: engine, Name: cfg.CrowdSecContainer}), listTimeout)
 	conn := &connection{cscli: cscli, address: cfg.CrowdSecURL, client: privateClient(), log: log.With("site", site.Slug)}
 	return []*banwatch.Worker{{
-		Site: site, Pull: conn.pull, Full: cscli.Decisions,
-		Recent: cscli.RecentDecisions,
-		Store:  db, Log: log,
+		Site: site, Store: db, Log: log,
+		Pull: conn.pull, Reset: conn.reset,
+		Full: cscli.Decisions, Recent: cscli.RecentDecisions,
 	}}, nil
 }
 
@@ -81,12 +80,12 @@ func siteFor(ctx context.Context, db *store.DB, container string) (store.Site, e
 // privateClient has no limit for a whole answer, because the worker sets those. It uses no proxy, also
 // when the environment names one: CrowdSec is on our own network, and a proxy would see the key.
 func privateClient() *http.Client {
-	return &http.Client{Transport: &http.Transport{
+	return &http.Client{Transport: banwatch.HearAnswers(&http.Transport{
 		DialContext:         (&net.Dialer{Timeout: dialTimeout}).DialContext,
 		TLSHandshakeTimeout: dialTimeout,
 		MaxIdleConns:        1,
 		IdleConnTimeout:     90 * time.Second,
-	}}
+	})}
 }
 
 // connection is the stream of one site, with the key it needs. Only the site's worker uses it.
@@ -96,7 +95,6 @@ type connection struct {
 	client  *http.Client
 	log     *slog.Logger
 	stream  *crowdsec.Stream // nil until there is a key
-	since   time.Time        // when stream was new and asked for everything
 }
 
 // pull makes a key the first time. When that fails the worker waits and tries again, as after any
@@ -107,9 +105,6 @@ func (c *connection) pull(ctx context.Context, s crowdsec.Sink) error {
 		if err := c.connect(ctx); err != nil {
 			return err
 		}
-	}
-	if time.Since(c.since) >= everythingAfter {
-		c.follow(c.stream.Key)
 	}
 	return c.stream.Pull(ctx, s)
 }
@@ -134,10 +129,16 @@ func (c *connection) connect(ctx context.Context) error {
 	return nil
 }
 
-// follow starts a stream that asks for everything first.
+// reset makes the next pull ask for everything.
+func (c *connection) reset() {
+	if c.stream != nil {
+		c.follow(c.stream.Key)
+	}
+}
+
+// follow starts a stream, which asks for everything first.
 func (c *connection) follow(key string) {
 	c.stream = &crowdsec.Stream{Base: c.address, Key: key, Client: c.client}
-	c.since = time.Now()
 }
 
 // tooOld reads a version such as 1.8.3.

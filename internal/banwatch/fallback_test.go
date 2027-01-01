@@ -61,8 +61,8 @@ func TestFallsBackAndReturns(t *testing.T) {
 		if n := len(l.asked); n != 4+4 {
 			t.Errorf("the stream was tried %d times", n)
 		}
-		// Once for the first failure, once for the fallback and once for what that means.
-		if n := strings.Count(f.logs.String(), "trouble with a site"); n != 3 {
+		// Once for the first failure and once for the fallback.
+		if n := strings.Count(f.logs.String(), "trouble with a site"); n != 2 {
 			t.Errorf("%d lines about the same trouble: %s", n, f.logs.String())
 		}
 		done := f.w.Watch()
@@ -229,6 +229,105 @@ func TestNoKeyIsNoFallback(t *testing.T) {
 		f.wantStates(StateFull)
 		if p := f.last().Problem; !strings.Contains(p, "no Docker") || len(f.changes) != 2 {
 			t.Errorf("told %+v", f.changes)
+		}
+	})
+}
+
+// While the stream stays broken in its own way, lists go on. Each kind of trouble is told once.
+func TestSteadyTroubleIsToldOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lapi{answer: func(n int, _ *http.Request) (*http.Response, error) {
+			if n <= 3 {
+				return nil, refusedConnection()
+			}
+			return status(502), nil
+		}}
+		f := newFixture(t, openStore(t), "harbor", l)
+		f.w.Full = func(ctx context.Context, s crowdsec.Sink) error { return cscli(ctx, s, true, ban(1, "192.0.2.1")) }
+		f.w.Recent = func(ctx context.Context, _ time.Duration, s crowdsec.Sink) error { return cscli(ctx, s, false) }
+		f.start()
+		f.sleep(24 * time.Hour)
+		f.wantStates(StateFull, StateFallback)
+		if n := strings.Count(f.logs.String(), "\n"); n != 3 || !strings.Contains(f.last().Problem, "502") {
+			t.Errorf("%d lines in a day: %s", n, f.logs.String())
+		}
+	})
+}
+
+// Nothing stops a cscli that hangs in the container, so new ones must not pile up.
+func TestHangingListsDoNotPileUp(t *testing.T) {
+	for name, pause := range map[string]time.Duration{"silent": 0, "endless": 30 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := &lapi{answer: func(int, *http.Request) (*http.Response, error) { return nil, refusedConnection() }}
+				f := newFixture(t, openStore(t), "harbor", l)
+				var at []time.Time
+				var ended time.Time
+				f.w.Full = func(ctx context.Context, s crowdsec.Sink) error {
+					if at = append(at, time.Now()); len(at) == 2 && at[1].Sub(ended) != 5*time.Minute {
+						t.Errorf("the next list came after %v", at[1].Sub(ended))
+					}
+					if err := s.Begin(ctx, true); err != nil {
+						return err
+					}
+					for pause > 0 && ctx.Err() == nil {
+						select {
+						case <-time.After(pause):
+							_ = s.Upsert(ctx, ban(1, "192.0.2.1"))
+						case <-ctx.Done():
+						}
+					}
+					<-ctx.Done()
+					ended = time.Now()
+					return ctx.Err()
+				}
+				f.start()
+				f.sleep(time.Hour)
+				if n := len(at); n < 2 || n > 12 {
+					t.Errorf("%d lists in an hour", n)
+				}
+			})
+		})
+	}
+}
+
+// Failures of the network count only in a row, and anew after each fallback.
+func TestNetworkFailuresStartAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lapi{}
+		l.answer = func(n int, _ *http.Request) (*http.Response, error) {
+			switch n {
+			case 2, 3, 5, 6, 8, 9, 10, 12, 13: // three in a row only from 8 on
+				return nil, refusedConnection()
+			}
+			return answer(idle), nil
+		}
+		f := newFixture(t, openStore(t), "harbor", l)
+		f.w.Recent = func(ctx context.Context, _ time.Duration, s crowdsec.Sink) error { return cscli(ctx, s, false) }
+		f.start()
+		f.sleep(20 * time.Minute)
+		var fallbacks int
+		for _, s := range f.states() {
+			if s == StateFallback {
+				fallbacks++
+			}
+		}
+		if fallbacks != 1 || f.last().State != StateFollowing {
+			t.Errorf("states %v", f.states())
+		}
+	})
+}
+
+// When nothing works, the trouble with the lists is what counts.
+func TestTroubleWithListsIsNotHidden(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lapi{answer: func(int, *http.Request) (*http.Response, error) { return nil, refusedConnection() }}
+		f := newFixture(t, openStore(t), "harbor", l)
+		f.w.Full = func(context.Context, crowdsec.Sink) error { return errors.New("the container is not running") }
+		f.start()
+		f.sleep(time.Hour)
+		if p := f.last().Problem; p != "the container is not running" || len(f.changes) != 4 {
+			t.Errorf("told %d times, at last %q", len(f.changes), p)
 		}
 	})
 }

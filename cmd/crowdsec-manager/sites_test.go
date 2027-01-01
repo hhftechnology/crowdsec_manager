@@ -26,6 +26,7 @@ import (
 	"github.com/hhftechnology/crowdsec-manager/internal/banwatch"
 	"github.com/hhftechnology/crowdsec-manager/internal/crowdsec"
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
+	"github.com/hhftechnology/crowdsec-manager/internal/platform"
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
@@ -303,7 +304,7 @@ type roundTrip func(*http.Request) *http.Response
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
 
-func TestEverythingOnceADay(t *testing.T) {
+func TestResetAsksForEverything(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		full := 0
 		client := &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
@@ -317,14 +318,17 @@ func TestEverythingOnceADay(t *testing.T) {
 			return err
 		})
 		c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: &url.URL{Scheme: "http", Host: "crowdsec:8080"}, client: client, log: slog.New(slog.DiscardHandler)}
-		for range 49 { // at 0, 1 ... 48 hours
+		c.reset() // without a stream there is nothing to do
+		for i := range 4 {
+			if i == 2 {
+				c.reset()
+			}
 			if err := c.pull(t.Context(), nobody{}); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(time.Hour)
 		}
-		if full != 3 {
-			t.Errorf("asked for everything %d times in 2 days, want 3", full)
+		if full != 2 {
+			t.Errorf("asked for everything %d times, want at the start and after reset", full)
 		}
 	})
 }
@@ -366,4 +370,28 @@ func TestWaitHasAnEnd(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// The database must be open until the last worker has stopped.
+func TestSitesStopBeforeTheDatabaseCloses(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var late error
+	finished := false
+	makeWorkers := func(_ context.Context, _ platform.Config, db *store.DB, log *slog.Logger) ([]*banwatch.Worker, error) {
+		return []*banwatch.Worker{{Store: db, Log: log, Pull: func(ctx context.Context, _ crowdsec.Sink) error {
+			cancel()
+			<-ctx.Done()
+			<-time.After(200 * time.Millisecond) // long enough for the web server to stop
+			_, late = db.Sites(context.WithoutCancel(ctx))
+			finished = true
+			return ctx.Err()
+		}}}, nil
+	}
+	cfg := platform.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir()}
+	if err := serveWith(ctx, cfg, slog.New(slog.DiscardHandler), makeWorkers); err != nil {
+		t.Fatal(err)
+	}
+	if !finished || late != nil {
+		t.Errorf("worker finished: %v, with the database: %v", finished, late)
+	}
 }

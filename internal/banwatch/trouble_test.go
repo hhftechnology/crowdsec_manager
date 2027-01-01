@@ -1,6 +1,9 @@
 package banwatch
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/hhftechnology/crowdsec-manager/internal/crowdsec"
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
@@ -147,4 +151,39 @@ func TestKeyIsNeverTold(t *testing.T) {
 			t.Errorf("the key was told: %s", all)
 		}
 	})
+}
+
+// A certificate that can't be checked means that nobody can be reached safely. It is never accepted.
+func TestBadCertificateFallsBack(t *testing.T) {
+	expired := x509.CertificateInvalidError{Reason: x509.Expired, Detail: "changes each time"}
+	for name, err := range map[string]error{
+		"unknown": x509.UnknownAuthorityError{},
+		"wrapped": &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "crowdsec"}},
+		"expired": &tls.CertificateVerificationError{Err: expired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := &lapi{answer: func(int, *http.Request) (*http.Response, error) { return nil, err }}
+				f := newFixture(t, openStore(t), "harbor", l)
+				f.w.Full = func(ctx context.Context, s crowdsec.Sink) error { return cscli(ctx, s, true, ban(1, "192.0.2.1")) }
+				f.w.Recent = func(ctx context.Context, _ time.Duration, s crowdsec.Sink) error { return cscli(ctx, s, false) }
+				f.start()
+				f.sleep(time.Hour)
+				f.wantStates(StateFull, StateFallback)
+				f.banned(true, "192.0.2.1")
+				if p := f.last().Problem; !strings.Contains(p, "certificate") || !strings.Contains(p, "cscli") || strings.Contains(p, "changes each time") {
+					t.Errorf("problem = %q", p)
+				}
+			})
+		})
+	}
+}
+
+func TestRefusedKeyNamesEveryCause(t *testing.T) {
+	p := explain(&crowdsec.StatusError{Code: http.StatusForbidden})
+	for _, want := range []string{"set up again", "second CrowdSec Manager", "its own database", "restart this CrowdSec Manager"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("%q does not say %q", p, want)
+		}
+	}
 }

@@ -3,6 +3,8 @@ package banwatch
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -12,87 +14,6 @@ import (
 
 	"github.com/hhftechnology/crowdsec-manager/internal/crowdsec"
 )
-
-// When CrowdSec can't read its database it ends the list early, but properly and with status 200.
-func TestShortAnswerIsNotBelievedAtOnce(t *testing.T) {
-	five := []string{"1 192.0.2.1 9h", "2 192.0.2.2 9h", "3 192.0.2.3 9h", "4 192.0.2.4 9h", "5 192.0.2.5 9h"}
-	for _, tt := range []struct {
-		name    string
-		answers []string
-		stays   bool // 192.0.2.1 is still banned at the end
-	}{
-		{"empty once", []string{idle, bans(t, five)}, true},
-		{"empty twice", []string{idle, idle, bans(t, five)}, true},
-		{"empty three times", []string{idle, idle, idle}, false},
-		{"two of five once", []string{bans(t, five[3:]), bans(t, five)}, true},
-		{"three of five", []string{bans(t, five[2:])}, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				l := &lapi{}
-				l.answer = func(n int, _ *http.Request) (*http.Response, error) {
-					switch {
-					case n == 1:
-						return answer(bans(t, five)), nil
-					case n == 2:
-						return status(500), nil // so the next one is a full answer
-					case n-3 < len(tt.answers):
-						return answer(tt.answers[n-3]), nil
-					}
-					return answer(idle), nil
-				}
-				f := newFixture(t, openStore(t), "harbor", l)
-				f.start()
-				f.sleep(time.Minute)
-				f.banned(tt.stays, "192.0.2.1")
-				if s := f.last().State; s != StateFollowing {
-					t.Errorf("state = %s", s)
-				}
-			})
-		})
-	}
-}
-
-// After a restart we don't know how many bans there were, only that we had contact.
-func TestEmptyAnswerAfterRestart(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{}
-		l.answer = func(n int, _ *http.Request) (*http.Response, error) {
-			return answer([]string{idle, bans(t, []string{"1 192.0.2.1 9h"}), idle}[min(n, 3)-1]), nil
-		}
-		f := newFixture(t, openStore(t), "harbor", l)
-		f.w.Site.Seen = time.Now().Add(-time.Hour)
-		f.start()
-		f.sleep(0)
-		f.wantStates(StateFull)
-		if p := f.last().Problem; !strings.Contains(p, "far fewer") {
-			t.Errorf("problem = %q", p)
-		}
-		f.sleep(time.Second)
-		f.banned(true, "192.0.2.1")
-		f.wantStates(StateFull, StateFollowing)
-	})
-}
-
-// A list that started empty and grew by changes is not empty.
-func TestEmptyAnswerAfterChanges(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l := &lapi{}
-		l.answer = func(n int, _ *http.Request) (*http.Response, error) {
-			switch n {
-			case 2:
-				return answer(bans(t, []string{"1 192.0.2.1 9h"})), nil
-			case 3:
-				return nil, refusedConnection()
-			}
-			return answer(idle), nil
-		}
-		f := newFixture(t, openStore(t), "harbor", l)
-		f.start()
-		f.sleep(62 * time.Second) // the answer after the failure was empty
-		f.banned(true, "192.0.2.1")
-	})
-}
 
 func TestBadBansAreLeftOutWithOneLine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -151,15 +72,16 @@ func TestToBan(t *testing.T) {
 	}
 }
 
-// The time our database takes is not CrowdSec's silence, but it counts for the 10 minutes.
+// The time our database takes is not CrowdSec's silence, also when more arrives meanwhile. But it
+// counts for the 10 minutes.
 func TestOurOwnWorkIsNotSilence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t, openStore(t), "harbor", &lapi{})
-		s := &sink{follower: &follower{Worker: f.w, log: f.w.Log}}
 		work := func(d time.Duration) error {
-			s = &sink{follower: s.follower}
+			s := &sink{follower: &follower{Worker: f.w, log: f.w.Log}}
 			return s.receive(t.Context(), func(ctx context.Context, _ crowdsec.Sink) error {
-				rest := s.busy()
+				rest := s.quiet.work()
+				heard(ctx)
 				select {
 				case <-time.After(d):
 				case <-ctx.Done():
@@ -180,6 +102,49 @@ func TestOurOwnWorkIsNotSilence(t *testing.T) {
 	})
 }
 
+// A command can print much that is no ban. Its complaints are no sign of life.
+func TestOutputOfCommandsIsASignOfLife(t *testing.T) {
+	for name, tt := range map[string]struct {
+		complain bool
+		want     error
+	}{"output": {false, nil}, "complaints": {true, errSilent}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t, openStore(t), "harbor", &lapi{})
+				exec := HearOutput(execFunc(func(ctx context.Context, stdout, stderr io.Writer) error {
+					for range 10 {
+						select {
+						case <-time.After(30 * time.Second):
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+						to := stdout
+						if tt.complain {
+							to = stderr
+						}
+						_, _ = io.WriteString(to, "x")
+					}
+					return nil
+				}))
+				s := &sink{follower: &follower{Worker: f.w, log: f.w.Log}}
+				err := s.receive(t.Context(), func(ctx context.Context, _ crowdsec.Sink) error {
+					s.done = true
+					return exec.Exec(ctx, nil, nil, io.Discard, io.Discard)
+				})
+				if !errors.Is(err, tt.want) {
+					t.Errorf("error %v, want %v", err, tt.want)
+				}
+			})
+		})
+	}
+}
+
+type execFunc func(ctx context.Context, stdout, stderr io.Writer) error
+
+func (f execFunc) Exec(ctx context.Context, _ []string, _ io.Reader, stdout, stderr io.Writer) error {
+	return f(ctx, stdout, stderr)
+}
+
 // What CrowdSec's package could not read is logged once and counts as a ban of the answer.
 func TestUnreadableBansAreLogged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -191,7 +156,7 @@ func TestUnreadableBansAreLogged(t *testing.T) {
 			if n > 3 {
 				return answer(idle), nil
 			}
-			return answer(bans(t, []string{"1 192.0.2.1 9h", "2 nonsense 9h", "3 nonsense 9h"})), nil
+			return answer(bans(t, []string{"1 192.0.2.1 9h", "4 192.0.2.4 9h", "2 nonsense 9h", "3 nonsense 9h"})), nil
 		}
 		f := newFixture(t, openStore(t), "harbor", l)
 		f.start()
@@ -221,4 +186,39 @@ func TestUnfinishedAnswers(t *testing.T) {
 			})
 		})
 	}
+}
+
+// CrowdSec sends a lot that never becomes a ban here, such as a long list of old removals.
+func TestEveryByteIsASignOfLife(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lapi{}
+		l.answer = func(_ int, r *http.Request) (*http.Response, error) {
+			parts := []string{`{"new":[],"deleted":[{"id":1}`}
+			for i := range 9 {
+				parts = append(parts, fmt.Sprintf(`,{"id":%d}`, i+2))
+			}
+			return stream(&slowly{ctx: r.Context(), parts: append(parts, `]}`), pause: 10 * time.Second}), nil
+		}
+		f := newFixture(t, openStore(t), "harbor", l)
+		f.start()
+		f.sleep(115 * time.Second)
+		f.wantStates(StateFull, StateFollowing)
+	})
+}
+
+// Changes after a failure would hide that some were lost, whoever sends them.
+func TestChangesAfterAFailureAreRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, openStore(t), "harbor", &lapi{})
+		n := 0
+		f.w.Pull = func(ctx context.Context, s crowdsec.Sink) error {
+			if n++; n == 2 {
+				return errors.New("broken")
+			}
+			return cscli(ctx, s, n == 1, ban(int64(n), "192.0.2.1"))
+		}
+		f.start()
+		f.sleep(time.Hour)
+		f.wantStates(StateFull, StateFollowing, StateFull)
+	})
 }

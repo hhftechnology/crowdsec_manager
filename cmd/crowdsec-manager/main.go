@@ -66,7 +66,7 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 		log.Error("bad settings", "error", err)
 		return 1
 	}
-	if err := serveWith(ctx, cfg, log); err != nil {
+	if err := serveWith(ctx, cfg, log, siteWorkers); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
@@ -76,13 +76,13 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 
 // serveWith runs until ctx ends. What needs something else stops before it: first the web server and
 // the sites, then the database.
-func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger) (err error) {
+func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeWorkers workerMaker) (err error) {
 	db, err := store.Open(ctx, cfg.DataDir)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	workers, err := siteWorkers(ctx, cfg, db, log)
+	workers, err := makeWorkers(ctx, cfg, db, log)
 	if err != nil {
 		return err
 	}

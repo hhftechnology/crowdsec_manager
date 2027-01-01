@@ -31,6 +31,7 @@ type lapi struct {
 	asked  []string                                             // "full" or "changes"
 	at     []time.Time
 	gate   *sync.Mutex
+	stream *crowdsec.Stream
 }
 
 func (l *lapi) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -43,9 +44,13 @@ func (l *lapi) RoundTrip(r *http.Request) (*http.Response, error) {
 	return l.answer(len(l.asked), r)
 }
 
-func (l *lapi) pull() func(context.Context, crowdsec.Sink) error {
-	s := &crowdsec.Stream{Base: &url.URL{Scheme: "http", Host: "crowdsec:8080"}, Key: theKey, Client: &http.Client{Transport: l}}
-	return s.Pull
+// connect gives the worker a new stream.
+func (l *lapi) connect(w *Worker) {
+	w.Reset = func() {
+		l.stream = &crowdsec.Stream{Base: &url.URL{Scheme: "http", Host: "crowdsec:8080"}, Key: theKey, Client: &http.Client{Transport: HearAnswers(l)}}
+	}
+	w.Reset()
+	w.Pull = func(ctx context.Context, s crowdsec.Sink) error { return l.stream.Pull(ctx, s) }
 }
 
 // pass tells the race detector that what one goroutine did before is done for the next one to pass.
@@ -179,7 +184,6 @@ func newFixture(t *testing.T, db *store.DB, slug string, l *lapi) *fixture {
 	f := &fixture{t: t, db: db, stopped: make(chan struct{})}
 	f.w = &Worker{
 		Site: site,
-		Pull: l.pull(),
 		Full: func(context.Context, crowdsec.Sink) error {
 			f.full++
 			return errors.New("cscli is not expected here")
@@ -194,6 +198,7 @@ func newFixture(t *testing.T, db *store.DB, slug string, l *lapi) *fixture {
 		random: func() float64 { return 0 },
 	}
 	l.gate = &f.gate
+	l.connect(f.w)
 	return f
 }
 
