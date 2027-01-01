@@ -15,7 +15,14 @@ import (
 var (
 	ErrNotFound = errors.New("allowlist not found")
 	ErrInvalid  = errors.New("not valid")
+	ErrExists   = errors.New("already exists")
 )
+
+// List is one allowlist, without its entries.
+type List struct {
+	Name, About string
+	Entries     int
+}
 
 // Entry is one allowed address or range.
 type Entry struct {
