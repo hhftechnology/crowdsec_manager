@@ -151,6 +151,8 @@ The large cost is `cscli` producing full lists, more than Go parsing them. So th
 
 The full comparison briefly needs about 120 MB for `cscli` on the CrowdSec side with 100k decisions. The manager checks the container's memory limit first and, if it's tight, runs it less often and says so. `cscli` itself talks to CrowdSec locally with its own credentials; the manager opens no connection to that API. It must run where CrowdSec's API server runs, which the wizard verifies.
 
+**The user's own IP must not be banned either.** When the UI sits behind a protected proxy, CrowdSec counts its requests too: its `http-probing` scenario triggers on about 10 distinct 400/403/404 paths and `http-crawl-non_statics` on about 40 distinct pages in quick succession. So pages load with few requests, use one live stream, never probe for missing things with 404s, and stop on the first 401 instead of retrying. A container test browses every page behind each proxy and fails if CrowdSec raises an alert.
+
 ### 4.4 The optional helper
 - The same binary and image, run as `crowdsec-manager helper`; also published as static Linux amd64/arm64 binaries with a systemd unit.
 - It connects **out** to the manager over a secure WebSocket, so it works behind NAT, tunnels and reverse proxies.
@@ -232,7 +234,7 @@ Versioned, forward-only migrations with an automatic backup first. Tests upgrade
 `main`'s open API is a live risk, so it can't wait for v3. v2.5 is a small maintenance release from `release/2.x`: security fixes, dependency updates and confirmed bug fixes. Login is available through `API_TOKEN`, but without a token the server still starts, warns loudly in the log and UI, and disables the terminal. That keeps upgrades and the current mobile app working. Sample files stop publishing port 8080 publicly. Login is mandatory in v3.
 
 ### 4.12 CrowdSec coverage: A to Z
-Rule: if `cscli` or CrowdSec's local API can do it, the UI and API can too. A coverage list generated from `cscli --help` for each supported version maps every command to an API operation and a screen; CI fails on an unmapped command. Developer-only commands (`hubtest`, `completion`) are listed as deliberate exclusions.
+Rule: if `cscli` can do it, the UI and API can too. A coverage list generated from `cscli --help` for each supported version maps every command to an API operation and a screen; CI fails on an unmapped command. Developer-only commands (`hubtest`, `completion`) are listed as deliberate exclusions.
 
 | Area | Must cover |
 |---|---|
@@ -306,7 +308,7 @@ Measured today: 26 MB memory when idle (no Docker or CrowdSec attached, so a flo
 |---|---|
 | Memory when idle, one site | 30 MB |
 | Memory with 1M stored IPs, full sync running and the dashboard open | 60 MB |
-| CrowdSec commands started, nobody watching | 30 per hour per site |
+| CrowdSec commands started, nobody watching | 40 per hour per site |
 | CrowdSec commands started by opening or reading any list page | 0 |
 | Any list page from 1M IPs, server time | under 50 ms |
 | CPU when idle | under 0.5% of one core |
