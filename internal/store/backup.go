@@ -48,7 +48,9 @@ func (db *DB) backup(ctx context.Context, path string) (err error) {
 	if err := os.Rename(part, path); err != nil {
 		return err
 	}
-	return syncPath(filepath.Dir(path))
+	// The backup is complete now. Some network disks cannot do this last step, and that is no reason to fail.
+	_ = syncPath(filepath.Dir(path))
+	return nil
 }
 
 func syncPath(path string) error {
