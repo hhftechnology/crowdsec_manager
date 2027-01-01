@@ -67,7 +67,10 @@ func TestDecodeDecisionsCSVGoesOn(t *testing.T) {
 	if want := []string{"0  false true", "2 range true false"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	for range DecodeDecisionsCSV(strings.NewReader(in)) {
+	for _, err := range DecodeDecisionsCSV(strings.NewReader(in)) {
+		if err == nil {
+			t.Error("the first row was accepted")
+		}
 		break // stopping early is fine
 	}
 }
@@ -106,10 +109,10 @@ func FuzzDecodeStream(f *testing.F) {
 	})
 }
 
-// usable says the same as newDecision in another way.
+// usable says the same as newDecision in another way. A scope can be empty: cscli accepts and lists that.
 func usable(d Decision) bool {
 	_, notAddress := netip.ParseAddr(d.Value)
 	_, notNetwork := netip.ParsePrefix(d.Value)
-	return d.ID > 0 && d.Action != "" && d.Scope != "" && d.Value != "" &&
+	return d.ID > 0 && d.Action != "" && d.Value != "" &&
 		(d.Scope != "ip" || notAddress == nil) && (d.Scope != "range" || notNetwork == nil)
 }

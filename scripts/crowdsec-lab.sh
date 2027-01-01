@@ -77,6 +77,7 @@ elif [ "$mode" = capture ]; then
   quiet allowlists create empty -d ""
   quiet allowlists add family 192.0.2.0/29 198.51.100.7 -d "Home"
   out allowlists.json allowlists list -o json
+  out allowlist-listed.txt allowlists add -- family 192.0.2.0/29
   err allowlist-exists.txt allowlists create --description=x -- family
   err allowlist-missing.txt allowlists add -- nobody 192.0.2.1
   sed -i "s#$w#/lab#g" "$arg"/*; ls -l "$arg"

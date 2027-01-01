@@ -13,6 +13,9 @@ func (f *fake) AddToAllowlist(_ context.Context, list string, e Entry) error {
 	if list != "family" {
 		return ErrNotFound
 	}
+	if e.Value == "192.0.2.99" {
+		return ErrExists
+	}
 	f.added = append(f.added, e.Value)
 	return nil
 }
@@ -38,6 +41,7 @@ func TestAdd(t *testing.T) {
 		"everyone":              {"family", Entry{Value: "0.0.0.0/0"}, "", ErrInvalid},
 		"ends in the past":      {"family", Entry{Value: "192.0.2.1", Expires: &past}, "", ErrInvalid},
 		"list does not exist":   {"friends", Entry{Value: "192.0.2.1"}, "", ErrNotFound},
+		"already listed":        {"family", Entry{Value: "192.0.2.99"}, "", ErrExists},
 		"looks like a cli flag": {"family", Entry{Value: "--config=/tmp/x"}, "", ErrInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {

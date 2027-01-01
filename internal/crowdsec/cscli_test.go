@@ -3,6 +3,7 @@ package crowdsec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -77,11 +78,12 @@ func TestCscliReason(t *testing.T) {
 		"nothing":             {"", failed, "command ended with code 1"},
 		"only the host knows": {"", &host.ExitError{Code: 1, Stderr: "Error: cscli decisions list: no connection\n"}, "no connection"},
 		"not started":         {"", host.ErrNotFound, "not found"},
+		"over two lines":      {logged + "Error: cscli decisions list: allowlist 'a\nb' not found\n" + logged, failed, "allowlist 'a\nb' not found"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := cscli("", tc.stderr, tc.err).Run(t.Context(), nil, discard, "decisions", "list", "-o", "raw")
 			ce, ok := errors.AsType[*CommandError](err)
-			if !ok || ce.Message != tc.want || ce.Error() != "cscli decisions list: "+tc.want || !errors.Is(err, tc.err) {
+			if !ok || ce.Message != tc.want || ce.Error() != "cscli decisions list: "+tc.want || !errors.Is(ce.Err, tc.err) {
 				t.Errorf("error = %v, want %q", err, tc.want)
 			}
 		})
@@ -98,6 +100,50 @@ func TestCscliReasonBeforeUnreadableOutput(t *testing.T) {
 	}
 	if err := cscli("Usage:\n", "", nil).Run(t.Context(), nil, func(io.Reader) error { return strange }, "x"); !errors.Is(err, strange) {
 		t.Errorf("error = %v, want that of read", err)
+	}
+}
+
+// Without the reason the connection to the host ended with, read has only half an answer to complain about.
+func TestCscliReasonIsTheHost(t *testing.T) {
+	read := func(r io.Reader) error {
+		_, err := io.ReadAll(r)
+		return fmt.Errorf("read list: %w", err)
+	}
+	err := cscli("half", "", io.ErrUnexpectedEOF).Run(t.Context(), nil, read, "decisions", "list")
+	if ce, ok := errors.AsType[*CommandError](err); !ok || !errors.Is(ce.Err, io.ErrUnexpectedEOF) {
+		t.Errorf("error = %#v, want a CommandError", err)
+	}
+}
+
+// When read gives up, a command that would go on for long is stopped and not waited for.
+func TestCscliStopsWhenReadFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewCscli(execFunc(func(ctx context.Context, _ []string, _ io.Reader, _, _ io.Writer) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}), time.Minute)
+		start := time.Now()
+		err := c.Run(t.Context(), nil, func(io.Reader) error { return errDisk }, "decisions", "list")
+		if !errors.Is(err, errDisk) || time.Since(start) != 0 {
+			t.Errorf("error = %v after %v, want that of read at once", err, time.Since(start))
+		}
+	})
+}
+
+// The error output can be endless, and can arrive in any way that a writer allows.
+func TestCscliKeepsOnlyTheEndOfTheErrorOutput(t *testing.T) {
+	for name, send := range map[string]func(io.Writer, string){
+		"written": func(w io.Writer, s string) { _, _ = w.Write([]byte(s)) },
+		"copied":  func(w io.Writer, s string) { _, _ = io.Copy(w, io.LimitReader(strings.NewReader(s), int64(len(s)))) },
+	} {
+		c := NewCscli(execFunc(func(_ context.Context, _ []string, _ io.Reader, _, e io.Writer) error {
+			send(e, strings.Repeat("x", 100_000)+"end")
+			return &host.ExitError{Code: 1}
+		}), time.Second)
+		err := c.Run(t.Context(), nil, discard, "version")
+		if ce, ok := errors.AsType[*CommandError](err); !ok || len(ce.Message) != 4<<10 || !strings.HasSuffix(ce.Message, "xend") {
+			t.Errorf("%s: kept %d bytes, want 4096", name, len(ce.Message))
+		}
 	}
 }
 

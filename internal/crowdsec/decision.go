@@ -26,38 +26,44 @@ type Decision struct {
 type DecisionError struct {
 	ID     int64 // 0 when even that could not be read
 	Err    error
-	format bool // CrowdSec wrote it in a way we don't know, so it isn't what somebody typed in
+	format bool // CrowdSec never writes it like this, so maybe it changed the format
 }
 
-func (e *DecisionError) Error() string { return fmt.Sprintf("decision %d: %v", e.ID, e.Err) }
+// Error is short enough for a log, whatever CrowdSec sent.
+func (e *DecisionError) Error() string {
+	return fmt.Sprintf("decision %d: %.300s", e.ID, e.Err.Error())
+}
 func (e *DecisionError) Unwrap() error { return e.Err }
+
+func unknownFormat(id int64, err error) *DecisionError {
+	return &DecisionError{ID: id, Err: err, format: true}
+}
 
 // newDecision checks what CrowdSec sent and tidies the scope. Every error is a *DecisionError.
 //
-// CrowdSec stores what it is told: "Ip" can hold a network, and "Range" a single address.
+// CrowdSec stores what it is told: "Ip" can hold a network, and "Range" a single address. A scope can be
+// any text, also none. An action can be empty too; that ban can't be used, but the format is the known one.
 func newDecision(d Decision, left string) (Decision, error) {
 	if d.ID <= 0 {
-		return Decision{}, &DecisionError{Err: fmt.Errorf("number %d is not positive", d.ID), format: true}
+		return Decision{}, unknownFormat(0, fmt.Errorf("number %d is not positive", d.ID))
 	}
 	var err error
 	if d.Left, err = time.ParseDuration(left); err != nil {
-		return Decision{}, &DecisionError{ID: d.ID, Err: err, format: true}
+		return Decision{}, unknownFormat(d.ID, err)
 	}
-	if d.Action == "" {
-		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no action"), format: true}
+	if d.Value == "" {
+		return Decision{}, unknownFormat(d.ID, errors.New("no value"))
 	}
 	switch s := strings.ToLower(d.Scope); s {
 	case "ip", "range":
 		if d.Scope, err = addressScope(d.Value); err != nil {
-			return Decision{}, &DecisionError{ID: d.ID, Err: err}
+			return Decision{}, unknownFormat(d.ID, err)
 		}
 	case "country", "as":
 		d.Scope = s
-	case "":
-		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no scope")}
 	}
-	if d.Value == "" {
-		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no value")}
+	if d.Action == "" {
+		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no action")}
 	}
 	return d, nil
 }
