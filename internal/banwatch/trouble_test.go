@@ -187,3 +187,29 @@ func TestRefusedKeyNamesEveryCause(t *testing.T) {
 		}
 	}
 }
+
+// A cut between two bans is no less a cut than one in the middle of a ban.
+func TestCutAnswersAreNetworkTrouble(t *testing.T) {
+	whole := `{"new":[{"id":1,"duration":"4h","origin":"cscli","scenario":"x","scope":"Ip","type":"ban","value":"192.0.2.1"}],"deleted":[]}`
+	for _, tt := range []struct {
+		name, text string
+		cut        bool
+	}{
+		{"in a ban", whole[:40], true},
+		{"after a ban", whole[:strings.Index(whole, "]")], true},
+		{"before the end", whole[:len(whole)-1], true},
+		{"nothing", "", true},
+		{"something else", "<html>", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t, openStore(t), "harbor", always(tt.text))
+				f.start()
+				f.sleep(time.Minute)
+				if got := f.last().State == StateFallback; got != tt.cut {
+					t.Errorf("fallback = %v: %+v", got, f.changes)
+				}
+			})
+		})
+	}
+}

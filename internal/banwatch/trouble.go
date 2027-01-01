@@ -3,6 +3,7 @@ package banwatch
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,7 +65,13 @@ func network(err error) bool {
 	}
 	_, isNet := errors.AsType[net.Error](err)
 	return isNet || hung(err) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || cut(err)
+}
+
+// cut reports that JSON ended between two values. The decoder has no error of its own for that, only a text.
+func cut(err error) bool {
+	e, ok := errors.AsType[*json.SyntaxError](err)
+	return ok && e.Error() == "unexpected end of JSON input"
 }
 
 // hung reports that an answer was ended by one of our limits.
