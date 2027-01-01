@@ -177,6 +177,10 @@ func (db *DB) inTx(ctx context.Context, what string, do func(*sql.Tx) error) err
 			err = tx.Commit()
 		}
 	}
+	// When ctx ends, the transaction is taken back at once, and a statement may only say that it is gone.
+	if ended := ctx.Err(); err != nil && ended != nil && !errors.Is(err, ended) {
+		err = errors.Join(ended, err)
+	}
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", what, db.path, err)
 	}

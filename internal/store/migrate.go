@@ -74,6 +74,8 @@ func version(ctx context.Context, from asker) (int, error) {
 //
 // Foreign keys are off meanwhile, as SQLite advises for rebuilding a table: otherwise dropping the
 // old one deletes all that belongs to it. Inside a transaction the setting would have no effect.
+// A step that rebuilds site must also carry over its row in sqlite_sequence, or the numbers of deleted
+// sites are given out again.
 func (db *DB) migrate(ctx context.Context, steps []migration) (err error) {
 	reached, err := version(ctx, db.write)
 	if err != nil {

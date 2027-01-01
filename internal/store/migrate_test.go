@@ -167,6 +167,8 @@ const rebuildSite = `
 CREATE TABLE site_new (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
   setup TEXT NOT NULL, reach TEXT NOT NULL, seen INTEGER) STRICT;
 INSERT INTO site_new SELECT id, slug, name, setup, reach, seen FROM site;
+DELETE FROM sqlite_sequence WHERE name = 'site_new';
+INSERT INTO sqlite_sequence (name, seq) SELECT 'site_new', seq FROM sqlite_sequence WHERE name = 'site';
 DROP TABLE site;
 ALTER TABLE site_new RENAME TO site;
 `
@@ -196,6 +198,28 @@ func TestRebuildingATableKeepsWhatBelongsToIt(t *testing.T) {
 	}
 	if got := number(t, db.write, "PRAGMA foreign_keys"); got != 1 {
 		t.Error("foreign keys stayed off after the migration")
+	}
+}
+
+// SQLite keeps the highest number ever used outside the table, so rebuilding has to carry it over.
+func TestRebuildingSiteKeepsTheHighestNumber(t *testing.T) {
+	dir := t.TempDir()
+	db := open(t, dir)
+	addSite(t, db, "harbor")
+	gone := addSite(t, db, "cabin")
+	if _, err := db.write.ExecContext(t.Context(), "DELETE FROM site WHERE id = ?", gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openWith(t.Context(), dir, withMore(t, map[string]string{"0002_site.sql": rebuildSite}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if next := addSite(t, db, "boat"); next != gone+1 {
+		t.Errorf("the next site got number %d, want %d", next, gone+1)
 	}
 }
 

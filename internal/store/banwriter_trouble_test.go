@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -200,6 +202,65 @@ func TestLogFileShrinks(t *testing.T) {
 	addSite(t, db, "harbor")
 	if n := size(); n > maxLogFile {
 		t.Errorf("the log file still has %d bytes, want at most %d", n, maxLogFile)
+	}
+}
+
+// When a context ends, the transaction is taken back at a moment nobody chooses, and a statement may then
+// say only that the transaction or the statement is gone. The caller must still see why.
+func TestCancelledWriteSaysSo(t *testing.T) {
+	db := open(t, t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	err := db.inTx(ctx, "test", func(tx *sql.Tx) error {
+		cancel()
+		for { // until the transaction is taken back
+			if _, err := tx.ExecContext(context.WithoutCancel(ctx), "SELECT 1"); err != nil {
+				return err
+			}
+			runtime.Gosched()
+		}
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, sql.ErrTxDone) {
+		t.Errorf("got %v, want both the cancellation and what it caused", err)
+	}
+}
+
+// cancellingContext cancels itself the nth time it is asked, so every step of a write gets its turn.
+type cancellingContext struct {
+	context.Context
+	cancel context.CancelFunc
+	left   atomic.Int64
+}
+
+func (c *cancellingContext) Err() error {
+	if c.left.Add(-1) == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestWriteCancelledAtAnyMoment(t *testing.T) {
+	db := open(t, t.TempDir())
+	site := addSite(t, db, "harbor")
+	cancelled := 0
+	for n := range int64(200) {
+		w := writer(t, db, site, true)
+		for _, b := range many(1, 150) {
+			if err := w.Put(t.Context(), b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inner, cancel := context.WithCancel(t.Context())
+		ctx := &cancellingContext{Context: inner, cancel: cancel}
+		ctx.left.Store(n + 1)
+		if err := w.Commit(ctx); errors.Is(err, context.Canceled) {
+			cancelled++
+		} else if err != nil {
+			t.Errorf("cancelled at step %d: got %v, want context.Canceled", n, err)
+		}
+		cancel()
+	}
+	if cancelled < 150 {
+		t.Errorf("only %d of 200 writes were cancelled, the test needs more", cancelled)
 	}
 }
 
