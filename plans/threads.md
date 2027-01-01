@@ -22,7 +22,9 @@ They start before thread 1 is finished (1 January 2027), because the owner wants
 - Read `CLAUDE.md`, its plan and the documents the plan names. Nothing else decides.
 - One task, one branch `feat/<task>`, one pull request into `v3`. The failing test and the passing one are in its text.
 - A fresh reviewer reads each one. For the helper, `security-reviewer` too.
-- In the product, an agent merges into `v3` once a fresh reviewer approved and `all-checks` is green on the last commit, without asking each time (owner, 1 January 2027). Changes to sign-in, the helper, migrations, workflows and hooks still need the owner's yes. Nobody touches `main`, `dev`, tags or releases of the product.
+- In the product, an agent merges into `v3` once a fresh reviewer approved and `all-checks` is green on the last commit, without asking each time (owner, 1 January 2027). Changes to sign-in, the helper, migrations, workflows and hooks still need the owner's yes.
+- Push your branch often and merge each task as soon as it may. Never save up work for one big merge (owner, 1 January 2027).
+- Nobody touches `main`, `dev`, tags or releases of the product.
 - In the product, every pull request goes into `v3`. At the end the owner merges `v3` into `dev`. Nothing goes into `main` (owner, 1 January 2027).
 - Changes to the handover repository, such as a plan or `nightly.yml`, go by pull request into its own `main`. An agent may merge those once a fresh reviewer approves (owner, 1 January 2027).
 - Keep `PROGRESS.md` in the handover repository up to date: when a pull request opens, is approved or is merged, and when something has to wait.
