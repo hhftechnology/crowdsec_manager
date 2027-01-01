@@ -58,6 +58,9 @@ type Worker struct {
 	Full   func(ctx context.Context, s crowdsec.Sink) error
 	Recent func(ctx context.Context, since time.Duration, s crowdsec.Sink) error
 	Store  *store.DB
+	// KeyGone, if not nil, is asked when CrowdSec refuses the key. True means that CrowdSec no longer
+	// has it, and that the next Pull makes a new one. With nil the worker just stops.
+	KeyGone func(ctx context.Context) (bool, error)
 	// Notify, if not nil, is told each change of state, problem or bans. The worker calls it itself,
 	// one call at a time, and waits for it. So it must not block: hand the change on and return.
 	Notify func(Change)
@@ -152,7 +155,8 @@ type follower struct {
 
 	doubt  doubt
 	checks checks
-	stream string // in fallback, what is wrong with the stream
+	looked time.Time // for the key, after it was refused
+	stream string    // in fallback, what is wrong with the stream
 }
 
 // follow gets one answer from the stream and then waits.
@@ -250,6 +254,9 @@ func (f *follower) askStream(ctx context.Context) error {
 	start := time.Now()
 	if err := s.receive(ctx, f.Pull); err != nil {
 		f.needAll = true
+		if refused(err) && f.newKey(ctx) {
+			return f.askStream(ctx) // newKey allows that once an hour
+		}
 		f.failed(ctx, err)
 		return err
 	}

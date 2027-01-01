@@ -80,6 +80,9 @@ elif [ "$mode" = capture ]; then
   out allowlist-listed.txt allowlists add -- family 192.0.2.0/29
   err allowlist-exists.txt allowlists create --description=x -- family
   err allowlist-missing.txt allowlists add -- nobody 192.0.2.1
+  out bouncers.json bouncers list -o json
+  quiet bouncers delete manager
+  out bouncers-none.json bouncers list -o json
   sed -i "s#$w#/lab#g" "$arg"/*; ls -l "$arg"
 else
   n=${arg:-100000}

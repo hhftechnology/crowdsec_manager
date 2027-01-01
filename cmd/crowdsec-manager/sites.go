@@ -59,7 +59,8 @@ func siteWorkers(ctx context.Context, cfg platform.Config, db *store.DB, log *sl
 	return []*banwatch.Worker{{
 		Site: site, Store: db, Log: log,
 		Pull: conn.pull, Reset: conn.reset,
-		Full: cscli.Decisions, Recent: cscli.RecentDecisions,
+		KeyGone: conn.keyGone, // without this line a refused key always stops the site
+		Full:    cscli.Decisions, Recent: cscli.RecentDecisions,
 	}}, nil
 }
 
@@ -98,8 +99,7 @@ type connection struct {
 }
 
 // pull makes a key the first time. When that fails the worker waits and tries again, as after any
-// other failure. The key is only kept in memory. It is not made anew when CrowdSec refuses it: with
-// two managers on one CrowdSec, each would take it from the other for ever.
+// other failure. The key is only kept in memory.
 func (c *connection) pull(ctx context.Context, s crowdsec.Sink) error {
 	if c.stream == nil {
 		if err := c.connect(ctx); err != nil {
@@ -127,6 +127,20 @@ func (c *connection) connect(ctx context.Context) error {
 		c.log.Info("found CrowdSec", "version", version)
 	}
 	return nil
+}
+
+// keyGone reports whether CrowdSec has forgotten our key, as it does when it is set up again. Then
+// the next pull makes a new one. A key that is still listed was taken by a second manager: taking it
+// back would go on for ever.
+func (c *connection) keyGone(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, keyTimeout)
+	defer cancel()
+	there, err := c.cscli.HasStreamKey(ctx, keyName)
+	if err != nil || there {
+		return false, err
+	}
+	c.stream = nil
+	return true, nil
 }
 
 // reset makes the next pull ask for everything.
