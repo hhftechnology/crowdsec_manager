@@ -86,6 +86,33 @@ func TestRealWriteWithoutRights(t *testing.T) {
 	if got := asRoot(t, box, "ls", "-A", "/srv"); got != "" {
 		t.Errorf("files left behind: %q", got)
 	}
+
+	// Such a root can't even open the file of somebody else, but its owner can bring it to the disk.
+	asRoot(t, box, "chown", "0:0", "/srv")
+	asRoot(t, box, "touch", "/srv/f")
+	asRoot(t, box, "chown", "1000:1000", "/srv/f")
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); err != nil {
+		t.Errorf("a file of user 1000 in root's folder: %v", err)
+	}
+	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/f"); got != "600 1000:1000" {
+		t.Errorf("mode and owner %q", got)
+	}
+}
+
+// Some folders give their own group to every new file. The file must keep the one it had.
+func TestRealGroupOfFolder(t *testing.T) {
+	c := realClient(t)
+	box := start(t, "alpine", "sleep", "300")
+	asRoot(t, box, "touch", "/srv/f")
+	asRoot(t, box, "chown", "1000:1000", "/srv/f")
+	asRoot(t, box, "chown", "1000:2000", "/srv")
+	asRoot(t, box, "chmod", "2775", "/srv")
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/f"); got != "640 1000:1000" {
+		t.Errorf("mode and owner %q", got)
+	}
 }
 
 func TestRealTmpfs(t *testing.T) {

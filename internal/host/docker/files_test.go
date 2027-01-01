@@ -3,6 +3,7 @@ package docker
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -18,10 +19,15 @@ func TestReadFile(t *testing.T) {
 	b.files["/etc/full"] = &file{data: full}
 	b.files["/etc/empty"] = &file{}
 	b.files["/etc/link"] = &file{link: "/etc/full"}
+	b.files["/etc/alias"] = &file{link: "deep/er"}
+	b.files["/etc/deep"] = &file{dir: true}
+	b.files["/etc/deep/er"] = &file{dir: true}
+	b.files["/etc/deep/er/up"] = &file{link: "../../full"}
+	b.files["/etc/chain"] = &file{link: "alias/up"}
 	b.files["/etc/broken"] = &file{link: "/etc/nothing"}
 	b.files["/etc/loop"] = &file{link: "/etc/loop"}
 	c := serve(t, e)
-	for p, want := range map[string][]byte{"/etc/full": full, "/etc/link": full, "/etc/empty": {}} {
+	for p, want := range map[string][]byte{"/etc/full": full, "/etc/link": full, "/etc/empty": {}, "/etc/chain": full} {
 		got, err := c.ReadFile(t.Context(), "crowdsec", p)
 		if err != nil {
 			t.Fatal(err)
@@ -46,11 +52,31 @@ func TestReadFile(t *testing.T) {
 	}
 }
 
+// Who owns a link could show us any file that root can read.
+func TestReadFileThroughOwnedLink(t *testing.T) {
+	e := newEngine(t)
+	ownedLinks(e.add("crowdsec", "1", nil))
+	c := serve(t, e)
+	for _, p := range []string{"/data/evil", "/data/conf/shadow", "/srv/hop"} {
+		if got, err := c.ReadFile(t.Context(), "crowdsec", p); !errors.Is(err, host.ErrNotAllowed) {
+			t.Errorf("%s: %q, %v", p, got, err)
+		}
+	}
+	if got, err := c.ReadFile(t.Context(), "crowdsec", "/data/fine"); err != nil || string(got) != "old" {
+		t.Errorf("their own file: %q, %v", got, err)
+	}
+}
+
 // onlyArchive is an engine that answers every question for a file with write.
 func onlyArchive(t *testing.T, write func(io.Writer)) http.Handler {
 	e := newEngine(t)
 	e.add("crowdsec", "1", nil)
-	e.HandleFunc("GET /v1.44/containers/1/archive", func(w http.ResponseWriter, _ *http.Request) { write(w) })
+	e.HandleFunc("GET /v1.44/containers/1/archive", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString([]byte(`{"mode":420}`)))
+		if r.Method == http.MethodGet {
+			write(w)
+		}
+	})
 	return e
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -47,7 +48,7 @@ type file struct {
 	data     []byte
 	mode     int64
 	uid, gid int
-	link     string // as Docker reports it: absolute, with every link followed
+	link     string // where it leads, as written in the link
 	dir      bool
 }
 
@@ -186,14 +187,20 @@ func (e *engine) getArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := &tar.Header{Name: path.Base(p), Typeflag: tar.TypeReg, Mode: f.mode, Uid: f.uid, Gid: f.gid, Size: int64(len(f.data))}
+	stat := map[string]any{"name": h.Name, "mode": fs.FileMode(f.mode)}
 	switch {
 	case f.link != "":
-		h.Typeflag, h.Linkname, h.Size = tar.TypeSymlink, "relative", 0
+		h.Typeflag, h.Linkname, h.Size = tar.TypeSymlink, f.link, 0
+		stat["mode"], stat["linkTarget"] = fs.ModeSymlink|0o777, path.Join(path.Dir(p), f.link)
+		if path.IsAbs(f.link) {
+			stat["linkTarget"] = f.link
+		}
 	case f.dir:
 		h.Typeflag = tar.TypeDir
+		stat["mode"] = fs.ModeDir | fs.FileMode(f.mode)
 	}
-	stat, _ := json.Marshal(map[string]any{"name": h.Name, "linkTarget": f.link})
-	w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(stat))
+	text, _ := json.Marshal(stat)
+	w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(text))
 	tw := tar.NewWriter(w)
 	_ = tw.WriteHeader(h)
 	_, _ = tw.Write(f.data)
@@ -291,41 +298,66 @@ func (e *engine) coreutils(p *proc) int {
 	last := p.Cmd[len(p.Cmd)-1]
 	folder := files[path.Dir(last)]
 	allowed := folder != nil && (p.User == "0" || p.User == fmt.Sprintf("%d:%d", folder.uid, folder.gid))
-	switch cmd := strings.Join(p.Cmd[:len(p.Cmd)-1], " "); {
-	case strings.HasPrefix(cmd, "stat -c %u %f --"):
-		for _, name := range p.Cmd[4:] {
-			f := files[name]
-			if f == nil {
-				return 1
-			}
-			kind := int64(0x8000)
-			if f.dir {
-				kind = 0x4000
-			} else if f.link != "" {
-				kind = 0xa000
-			}
-			p.out(1, fmt.Sprintf("%d %x\n", f.uid, kind|f.mode))
-		}
-	case strings.HasPrefix(cmd, "sync -- "):
-	case !allowed:
+	cmd := strings.Join(p.Cmd[:len(p.Cmd)-1], " ")
+	if strings.HasPrefix(cmd, "stat -c %u %f --") {
+		return e.stat(p, p.Cmd[4:])
+	}
+	if cmd == "sync --" {
+		return 0
+	}
+	if !allowed {
 		p.out(2, "permission denied")
 		return 1
-	case cmd == "touch --":
-		files[last] = &file{}
-	case cmd == "rm --" || cmd == "rm -f --":
-		if files[last] == nil && cmd == "rm --" {
-			return 1
-		}
+	}
+	old := files[last]
+	switch {
+	case cmd == "mkdir --" && old == nil:
+		files[last] = &file{dir: true}
+	case cmd == "rmdir --" && old != nil && old.dir, cmd == "rm --" && old != nil && !old.dir:
 		delete(files, last)
-	case strings.HasPrefix(cmd, "mv -T -- ") && len(p.Cmd) == 5:
-		if f := files[last]; files[p.Cmd[3]] == nil || f != nil && f.dir {
-			return 1
+	case cmd == "rm -f --" && (old == nil || !old.dir):
+		delete(files, last)
+	case cmd == "touch --":
+		if old != nil && old.link != "" {
+			last = old.link // opening a file follows links
 		}
+		files[last] = &file{mode: 0o666, uid: number(p.User, 0), gid: number(p.User, 1)}
+	case strings.HasPrefix(cmd, "chmod -- ") && old != nil:
+		old.mode, _ = strconv.ParseInt(p.Cmd[2], 8, 64)
+	case strings.HasPrefix(cmd, "chgrp -- ") && old != nil:
+		old.gid = number(p.Cmd[2], 0)
+	case cmd == "tee --" && old != nil && old.mode == 0o600:
+		old.data, _ = io.ReadAll(p.in)
+		p.out(1, string(old.data))
+	case strings.HasPrefix(cmd, "mv -T -- ") && files[p.Cmd[3]] != nil && (old == nil || !old.dir):
 		files[last] = files[p.Cmd[3]]
 		delete(files, p.Cmd[3])
 	default:
-		p.out(2, fmt.Sprintf("unexpected command %q", p.Cmd))
-		return 127
+		p.out(2, fmt.Sprintf("refused %q", p.Cmd))
+		return 1
+	}
+	return 0
+}
+
+// number takes one part of "1000:1000".
+func number(user string, part int) int {
+	n, _ := strconv.Atoi(strings.Split(user+":0", ":")[part])
+	return n
+}
+
+func (e *engine) stat(p *proc, names []string) int {
+	for _, name := range names {
+		f := p.box.files[name]
+		if f == nil {
+			return 1
+		}
+		kind := int64(0x8000)
+		if f.dir {
+			kind = 0x4000
+		} else if f.link != "" {
+			kind = 0xa000
+		}
+		p.out(1, fmt.Sprintf("%d %x\n", f.uid, kind|f.mode))
 	}
 	return 0
 }

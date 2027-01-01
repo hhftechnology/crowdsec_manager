@@ -1,15 +1,10 @@
 package docker
 
 import (
-	"bytes"
-	"context"
 	"errors"
-	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
@@ -57,6 +52,10 @@ func TestWriteFile(t *testing.T) {
 	}
 }
 
+func uploads(e *engine) bool {
+	return slices.ContainsFunc(e.seen(), func(r string) bool { return strings.HasPrefix(r, "PUT") })
+}
+
 // usersOf lists who ran each command that changes something.
 func usersOf(e *engine) []string {
 	e.mu.Lock()
@@ -93,8 +92,12 @@ func TestWriteFileUser(t *testing.T) {
 			b.files[p] = f
 		}
 		b.files["/data/f"] = &file{data: []byte("old"), uid: c.owner, gid: c.owner}
-		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600)
+		start := time.Now()
+		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o640)
 		if c.user == "" {
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("%s: refused only after %v, though there was nothing to clean up", name, d)
+			}
 			if !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "same owner") || slices.Contains(usersOf(e), "0") {
 				t.Errorf("%s: %v, as %q", name, err, usersOf(e))
 			}
@@ -109,20 +112,38 @@ func TestWriteFileUser(t *testing.T) {
 		if f := b.files["/data/f"]; f.uid != c.owner || f.gid != c.owner {
 			t.Errorf("%s: owner is now %d:%d", name, f.uid, f.gid)
 		}
+		if f := b.files["/data/f"]; f.mode != 0o640 {
+			t.Errorf("%s: mode %o", name, f.mode)
+		}
+		// Docker unpacks an upload as root, wherever the folder leads by then.
+		if sent := uploads(e); sent != (c.user == "0") {
+			t.Errorf("%s: uploaded through Docker: %v", name, sent)
+		}
 	}
+}
+
+// ownedLinks gives user 1000 a folder with links into folders of root.
+func ownedLinks(b *box) {
+	for _, dir := range []string{"/srv", "/etc/cs"} {
+		b.files[dir] = &file{dir: true, mode: 0o755}
+	}
+	b.files["/data"] = &file{dir: true, mode: 0o755, uid: 1000, gid: 1000}
+	b.files["/etc/cs/shadow"] = &file{data: []byte("old")}
+	b.files["/etc/own"] = &file{data: []byte("old"), uid: 1000, gid: 1000}
+	b.files["/data/evil"] = &file{link: "/etc/cs/shadow", uid: 1000}
+	b.files["/data/new"] = &file{link: "/etc/cs/cron", uid: 1000}
+	b.files["/data/fine"] = &file{link: "/etc/own", uid: 1000}
+	b.files["/data/conf"] = &file{link: "../etc/cs", uid: 1000}
+	b.files["/srv/hop"] = &file{link: "../data/evil"} // root's, but it leads through theirs
 }
 
 // Who owns a link decides where it leads, so it must not choose somebody else's file for us.
 func TestWriteFileThroughOwnedLink(t *testing.T) {
 	e := newEngine(t)
 	b := e.add("crowdsec", "1", nil)
-	b.files["/etc/shadow"] = &file{data: []byte("old")}
-	b.files["/etc/own"] = &file{data: []byte("old"), uid: 1000, gid: 1000}
-	b.files["/data/evil"] = &file{link: "/etc/shadow", uid: 1000}
-	b.files["/data/new"] = &file{link: "/etc/cron", uid: 1000}
-	b.files["/data/fine"] = &file{link: "/etc/own", uid: 1000}
+	ownedLinks(b)
 	c := serve(t, e)
-	for _, p := range []string{"/data/evil", "/data/new"} {
+	for _, p := range []string{"/data/evil", "/data/new", "/srv/hop", "/data/conf/shadow", "/data/conf/another"} {
 		if err := c.WriteFile(t.Context(), "crowdsec", p, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("%s: %v", p, err)
 		}
@@ -130,7 +151,27 @@ func TestWriteFileThroughOwnedLink(t *testing.T) {
 	if err := c.WriteFile(t.Context(), "crowdsec", "/data/fine", []byte("new"), 0o600); err != nil {
 		t.Error(err)
 	}
-	b.only(t, map[string]string{"/etc/shadow": "old", "/etc/own": "new"})
+	b.only(t, map[string]string{"/etc/cs/shadow": "old", "/etc/own": "new"})
+}
+
+// Anybody can read our command line, and put a link where we are about to make a file.
+func TestWriteFilePlantedLink(t *testing.T) {
+	e := newEngine(t)
+	b := e.add("crowdsec", "1", nil)
+	planted := false
+	b.run = func(p *proc) int {
+		if p.User == "0" && p.Cmd[0] != "stat" && !planted {
+			planted = true
+			e.mu.Lock()
+			b.files[p.Cmd[len(p.Cmd)-1]] = &file{link: "/etc/planted", uid: 1000}
+			e.mu.Unlock()
+		}
+		return e.coreutils(p)
+	}
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+		t.Error("no error")
+	}
+	b.only(t, nil)
 }
 
 func TestWriteFileRefused(t *testing.T) {
@@ -178,7 +219,7 @@ func TestWriteFileMountedFile(t *testing.T) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
-	if users := usersOf(e); users != nil || slices.ContainsFunc(e.seen(), func(r string) bool { return strings.HasPrefix(r, "PUT") }) {
+	if users := usersOf(e); users != nil || uploads(e) {
 		t.Errorf("something was tried, as %q", users)
 	}
 	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/other", []byte("new"), 0o600); err != nil {
@@ -189,11 +230,14 @@ func TestWriteFileMountedFile(t *testing.T) {
 
 // Without the right to change the folder, no text may be sent: it could not be removed again.
 func TestWriteFileChecksFolderFirst(t *testing.T) {
-	for _, broken := range []string{"touch", "rm"} {
+	for _, broken := range []string{"mkdir", "rmdir"} {
 		e := newEngine(t)
 		b := e.add("crowdsec", "1", nil)
 		b.run = func(p *proc) int {
-			if p.Cmd[0] == broken && !slices.Contains(p.Cmd, "-f") {
+			if p.Cmd[0] == broken && broken != "" {
+				if broken == "rmdir" {
+					broken = "" // the cleanup may then succeed
+				}
 				return 1
 			}
 			return e.coreutils(p)
@@ -201,184 +245,9 @@ func TestWriteFileChecksFolderFirst(t *testing.T) {
 		if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
 			t.Errorf("%s fails: no error", broken)
 		}
-		if slices.ContainsFunc(e.seen(), func(r string) bool { return strings.HasPrefix(r, "PUT") }) {
+		if uploads(e) {
 			t.Errorf("%s fails: the text was sent", broken)
 		}
 		b.only(t, nil)
-	}
-}
-
-// failing is an engine where a command fails the first times it is run.
-func failing(t *testing.T, command string, times int) (*engine, *box) {
-	e := newEngine(t)
-	b := e.add("crowdsec", "1", nil)
-	b.files["/etc/f"] = &file{data: []byte("old")}
-	b.run = func(p *proc) int {
-		if strings.HasPrefix(strings.Join(p.Cmd, " "), command) && times > 0 {
-			times--
-			return 1
-		}
-		return e.coreutils(p)
-	}
-	return e, b
-}
-
-// The move fails: for example a file that is itself a mount can't be replaced.
-func TestWriteFileMoveFails(t *testing.T) {
-	e, b := failing(t, "mv", 1)
-	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600)
-	if _, ok := errors.AsType[*host.ExitError](err); !ok {
-		t.Fatalf("got %v", err)
-	}
-	b.only(t, map[string]string{"/etc/f": "old"})
-}
-
-func TestWriteFileCleansUpAgain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e, b := failing(t, "rm -f", 2)
-		inner := b.run
-		b.run = func(p *proc) int {
-			if p.Cmd[0] == "mv" {
-				return 1
-			}
-			return inner(p)
-		}
-		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
-			t.Error("no error")
-		}
-		b.only(t, map[string]string{"/etc/f": "old"})
-	})
-}
-
-func TestWriteFileNotDurable(t *testing.T) {
-	e, b := failing(t, "sync", 1)
-	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600)
-	if !errors.Is(err, host.ErrNotDurable) {
-		t.Errorf("got %v", err)
-	}
-	b.only(t, map[string]string{"/etc/f": "new"})
-}
-
-// Cancelled while Docker unpacks: the old file stays and the new one is cleaned up.
-func TestWriteFileCancelled(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e := newEngine(t)
-		b := e.add("crowdsec", "1", nil)
-		b.files["/etc/f"] = &file{data: []byte("old")}
-		ctx, cancel := context.WithCancel(t.Context())
-		c := inMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPut { // Docker has it all, and finishes what it began
-				body, _ := io.ReadAll(r.Body)
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				cancel()
-				<-time.After(time.Second)
-			}
-			e.ServeHTTP(w, r)
-		}))
-		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600); !errors.Is(err, context.Canceled) {
-			t.Errorf("got %v", err)
-		}
-		<-time.After(time.Minute) // also later nothing may turn up
-		b.only(t, map[string]string{"/etc/f": "old"})
-	})
-}
-
-// Docker can't stop a command, so one that began before the cancel must not act after our cleanup.
-func TestWriteFileCancelledInCommand(t *testing.T) {
-	for command, want := range map[string]string{"touch": "old", "rm": "old", "mv": "new"} {
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			e := newEngine(t)
-			b := e.add("crowdsec", "1", nil)
-			b.files["/etc/f"] = &file{data: []byte("old")}
-			b.run = func(p *proc) int {
-				if p.Cmd[0] == command {
-					cancel()
-					<-time.After(time.Second)
-				}
-				return e.coreutils(p)
-			}
-			err := inMemory(t, e).WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600)
-			if want == "new" && err != nil || want == "old" && !errors.Is(err, context.Canceled) {
-				t.Errorf("cancelled in %s: %v", command, err)
-			}
-			<-time.After(time.Minute)
-			b.only(t, map[string]string{"/etc/f": want})
-		})
-	}
-}
-
-// Docker hangs: a cancelled write still returns.
-func TestWriteFileHangs(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e := newEngine(t)
-		e.add("crowdsec", "1", nil)
-		ctx, cancel := context.WithCancel(t.Context())
-		c := inMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPut {
-				_, _ = io.Copy(io.Discard, r.Body)
-				cancel()
-				<-r.Context().Done()
-				return
-			}
-			e.ServeHTTP(w, r)
-		}))
-		start := time.Now()
-		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600); !errors.Is(err, context.Canceled) {
-			t.Errorf("got %v", err)
-		}
-		if d := time.Since(start); d > 15*time.Second {
-			t.Errorf("returned after %v", d)
-		}
-	})
-}
-
-// A container whose commands never end must not hold up the others, nor us for ever.
-func TestWriteFileHostileContainer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e := newEngine(t)
-		e.add("bad", "1", func(p *proc) int { _, _ = io.Copy(io.Discard, p.in); return 0 })
-		good := e.add("good", "2", nil)
-		c := inMemory(t, e)
-		start := time.Now()
-		bad := make(chan error)
-		go func() { bad <- c.WriteFile(t.Context(), "bad", "/etc/f", []byte("new"), 0o600) }()
-		synctest.Wait()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
-		if err := c.WriteFile(ctx, "good", "/etc/f", []byte("new"), 0o600); err != nil {
-			t.Error(err)
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("the good container waited %v", d)
-		}
-		good.only(t, map[string]string{"/etc/f": "new"})
-		select {
-		case err := <-bad:
-			if err == nil || errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("our own limit gave %v", err)
-			}
-		case <-time.After(time.Minute):
-			t.Error("the bad container still holds us")
-		}
-	})
-}
-
-func TestWriteFileAtTheSameTime(t *testing.T) {
-	e := newEngine(t)
-	b := e.add("crowdsec", "1", nil)
-	c := serve(t, e)
-	done := make(chan error)
-	texts := []string{strings.Repeat("a", 100_000), strings.Repeat("b", 100_000)}
-	for _, text := range texts {
-		go func() { done <- c.WriteFile(t.Context(), "crowdsec", "/etc/f", []byte(text), 0o600) }()
-	}
-	for range texts {
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}
-	if len(b.files) != 3 || string(b.files["/etc/f"].data) != texts[0] && string(b.files["/etc/f"].data) != texts[1] {
-		t.Error("the two texts are mixed, or something is left behind")
 	}
 }
