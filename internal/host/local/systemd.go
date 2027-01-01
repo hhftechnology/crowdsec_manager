@@ -89,8 +89,8 @@ func checkUnit(unit string) error {
 }
 
 // Logs streams what the unit wrote to the journal and what systemd wrote about it, such as "Started",
-// without times or names in front. A zero since
-// means from the start. systemd keeps no list of past units, so an unknown one just has no lines.
+// without times or names in front. A zero since means from the start. systemd keeps no list of past
+// units, so an unknown one just has no lines.
 func (h *Host) Logs(ctx context.Context, unit string, since time.Time, follow bool) (io.ReadCloser, error) {
 	if err := checkUnit(unit); err != nil {
 		return nil, err

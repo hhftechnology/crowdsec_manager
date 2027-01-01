@@ -26,15 +26,17 @@ var _ host.Host = (*Host)(nil)
 // That also means the folders above a root must be writable only by users we trust. A root inside another
 // one adds nothing and is dropped: who can write in the outer one could put a link in its place.
 func New(roots ...string) (*Host, error) {
-	h := &Host{}
+	var cleaned []string
 	for _, root := range roots {
 		if !filepath.IsAbs(root) {
 			return nil, fmt.Errorf("folder %q is not an absolute path", root)
 		}
+		cleaned = append(cleaned, filepath.Clean(root))
 	}
-	// Sorted, a folder comes before what is in it.
-	for _, root := range slices.Sorted(slices.Values(roots)) {
-		root = filepath.Clean(root)
+	// Cleaned and sorted, a folder comes before what is in it.
+	slices.Sort(cleaned)
+	h := &Host{}
+	for _, root := range cleaned {
 		if !slices.ContainsFunc(h.roots, func(outer string) bool { _, in := below(outer, root); return in }) {
 			h.roots = append(h.roots, root)
 		}

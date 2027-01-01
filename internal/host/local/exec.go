@@ -51,6 +51,8 @@ func environment() []string {
 }
 
 // wait waits for cmd and kills what it left behind, if that is in the way or no longer wanted.
+// If nothing is left of the group, the system may give its number to another one in the up to 2
+// seconds before the kill. We accept that, because it is very unlikely.
 func wait(ctx context.Context, cmd *exec.Cmd) error {
 	err := cmd.Wait()
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {

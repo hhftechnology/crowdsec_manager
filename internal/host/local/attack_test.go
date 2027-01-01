@@ -223,7 +223,8 @@ func TestNestedRoots(t *testing.T) {
 	put(t, outside+"/secret", "secret")
 	inner := top + "/inner"
 	link(t, outside, inner)
-	for _, roots := range [][]string{{top, inner}, {inner, top}, {inner, top, top + "/", inner}} {
+	detour := filepath.Dir(top) + "/z/../" + filepath.Base(top) // top again, but as text it sorts after inner
+	for _, roots := range [][]string{{top, inner}, {inner, top}, {inner, top, top + "/", inner}, {inner, detour}} {
 		h := newHost(t, roots...)
 		if got, err := h.ReadFile(t.Context(), "", inner+"/secret"); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("roots %q: read = %q, %v, want ErrNotAllowed", roots, got, err)
