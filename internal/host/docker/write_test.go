@@ -82,7 +82,10 @@ func TestWriteFileUser(t *testing.T) {
 		"user's file in root's folder":    {map[string]*file{"/data": own(0, 0o755)}, 1000, "0"},
 		"user's file in the same folder":  {map[string]*file{"/data": own(1000, 0o755)}, 1000, "1000:1000"},
 		"folder of a third user":          {map[string]*file{"/data": own(2000, 0o755)}, 1000, ""},
-		"root's folder, open to a group":  {map[string]*file{"/data": own(0, 0o775)}, 1000, ""},
+		"root's folder, open to a group":  {map[string]*file{"/data": {dir: true, gid: 2000, mode: 0o775}}, 1000, ""},
+		"root's, open to the user's own":  {map[string]*file{"/data": {dir: true, gid: 1000, mode: 0o775}}, 1000, "1000:1000"},
+		"root's, open to root's group":    {map[string]*file{"/data": own(0, 0o775)}, 1001, "1001:0"},
+		"open to root's group":            {map[string]*file{"/data": {dir: true, uid: 1001, mode: 0o775}}, 1001, "1001:0"},
 		"root's folder, open to everyone": {map[string]*file{"/data": own(0, 0o757)}, 1000, ""},
 		"a folder higher up is a user's":  {map[string]*file{"/": own(1000, 0o755), "/data": own(1000, 0o755)}, 1000, "1000:1000"},
 		"higher up is a third user's":     {map[string]*file{"/": own(2000, 0o755), "/data": own(1000, 0o755)}, 1000, ""},
@@ -98,7 +101,11 @@ func TestWriteFileUser(t *testing.T) {
 		for p, f := range c.folders {
 			b.files[p] = f
 		}
-		b.files["/data/f"] = &file{data: []byte("old"), uid: c.owner, gid: c.owner}
+		group := c.owner
+		if strings.Contains(c.user, ":") {
+			group = number(c.user, 1)
+		}
+		b.files["/data/f"] = &file{data: []byte("old"), uid: c.owner, gid: group}
 		start := time.Now()
 		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o640)
 		if c.user == "" {
@@ -116,7 +123,7 @@ func TestWriteFileUser(t *testing.T) {
 			continue
 		}
 		b.only(t, map[string]string{"/data/f": "new"})
-		if f := b.files["/data/f"]; f.uid != c.owner || f.gid != c.owner {
+		if f := b.files["/data/f"]; f.uid != c.owner || f.gid != group {
 			t.Errorf("%s: owner is now %d:%d", name, f.uid, f.gid)
 		}
 		if f := b.files["/data/f"]; f.mode != 0o640 {
@@ -126,6 +133,49 @@ func TestWriteFileUser(t *testing.T) {
 		if sent := uploads(e); sent != (c.user == "0") {
 			t.Errorf("%s: uploaded through Docker: %v", name, sent)
 		}
+	}
+}
+
+// Root without its special rights can't look into private folders, but their owner can. That user may
+// fake the answer, so it must never make root do the work.
+func TestWriteFileOwnerLooks(t *testing.T) {
+	for name, c := range map[string]struct {
+		owner string // what stat says as the owner; empty: the truth
+		code  int
+		want  string
+	}{
+		"truth":   {"", 0, "new"},
+		"fake":    {"0 0 41ed\n0 0 41ed\n", 0, "new"},
+		"refused": {"no", 1, "old"},
+	} {
+		e := newEngine(t)
+		b := e.add("crowdsec", "1", nil)
+		b.files["/data"] = &file{dir: true, uid: 1000, gid: 1000, mode: 0o700}
+		b.files["/data/f"] = &file{data: []byte("old"), uid: 1000, gid: 1000}
+		var looked []string
+		b.run = func(p *proc) int {
+			if p.Cmd[0] != "stat" {
+				return e.coreutils(p)
+			}
+			looked = append(looked, p.User)
+			if p.User == "0" {
+				p.out(1, "0 0 41ed\n") // it gets as far as the first folder
+				return 1
+			}
+			if c.owner == "" {
+				return e.coreutils(p)
+			}
+			p.out(1, c.owner)
+			return c.code
+		}
+		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600)
+		if (err == nil) != (c.want == "new") || !slices.Equal(looked, []string{"0", "1000:1000"}) {
+			t.Errorf("%s: %v, looked as %q", name, err, looked)
+		}
+		if slices.Contains(usersOf(e), "0") || uploads(e) {
+			t.Errorf("%s: root did the work", name)
+		}
+		b.only(t, map[string]string{"/data/f": c.want})
 	}
 }
 
