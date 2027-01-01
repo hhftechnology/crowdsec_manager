@@ -297,7 +297,8 @@ func (e *engine) coreutils(p *proc) int {
 	files := p.box.files
 	last := p.Cmd[len(p.Cmd)-1]
 	folder := files[path.Dir(last)]
-	allowed := folder != nil && (p.User == "0" || p.User == fmt.Sprintf("%d:%d", folder.uid, folder.gid))
+	allowed := folder != nil && (p.User == "0" || number(p.User, 0) == folder.uid ||
+		number(p.User, 1) == folder.gid && folder.mode&0o020 != 0)
 	cmd := strings.Join(p.Cmd[:len(p.Cmd)-1], " ")
 	if strings.HasPrefix(cmd, "stat -c %u %g %f --") {
 		return e.stat(p, p.Cmd[4:])

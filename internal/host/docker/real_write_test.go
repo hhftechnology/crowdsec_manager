@@ -99,6 +99,25 @@ func TestRealWriteWithoutRights(t *testing.T) {
 	}
 }
 
+// Nor can such a root look into folders that are private to user 1000, but that user can.
+func TestRealPrivateFolders(t *testing.T) {
+	c := realClient(t)
+	box := start(t, "--cap-drop", "ALL", "alpine", "sleep", "300")
+	asRoot(t, box, "mkdir", "-p", "/srv/a/b")
+	asRoot(t, box, "touch", "/srv/a/b/f")
+	asRoot(t, box, "chmod", "700", "/srv/a", "/srv/a/b")
+	asRoot(t, box, "chown", "-R", "1000:1000", "/srv/a")
+	if err := c.WriteFile(t.Context(), box, "/srv/a/b/f", []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/a/b/f"); got != "600 1000:1000" {
+		t.Errorf("mode and owner %q", got)
+	}
+	if got := asRoot(t, box, "cat", "/srv/a/b/f"); got != "new" {
+		t.Errorf("the file is now %q", got)
+	}
+}
+
 // Some folders give their own group to every new file. The file must keep the one it had.
 func TestRealGroupOfFolder(t *testing.T) {
 	c := realClient(t)
