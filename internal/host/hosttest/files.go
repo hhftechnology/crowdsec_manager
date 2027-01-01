@@ -150,4 +150,13 @@ func sizeLimit(t *testing.T, k kit) {
 	if _, err := k.host.ReadFile(t.Context(), k.target, dir+"/larger"); !errors.Is(err, host.ErrTooLarge) {
 		t.Errorf("4 MB and one byte: err = %v, want ErrTooLarge", err)
 	}
+
+	// What could not be read back is not written either.
+	file := path.Join(k.folder(t, "size of a write"), "file")
+	k.write(t, file, strings.Repeat("x", maxFile), 0o600)
+	err := k.host.WriteFile(t.Context(), k.target, file, make([]byte, maxFile+1), 0o600)
+	if !errors.Is(err, host.ErrTooLarge) {
+		t.Errorf("write 4 MB and one byte: err = %v, want ErrTooLarge", err)
+	}
+	k.holds(t, file, strings.Repeat("x", maxFile), "600")
 }

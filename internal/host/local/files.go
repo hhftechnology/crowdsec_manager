@@ -35,18 +35,18 @@ func (h *Host) read(ctx context.Context, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, name, err := h.open(path)
+	folder, name, err := h.open(path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = folder.Close() }()
 
 	// Opening a device can already do something, so look before.
-	if err := regular(root.Lstat(name)); err != nil {
+	if err := regular(folder.Lstat(name)); err != nil {
 		return nil, err
 	}
 	// It can have been swapped since. Without O_NONBLOCK opening a pipe would wait for a writer.
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := folder.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +65,7 @@ func (h *Host) read(ctx context.Context, path string) ([]byte, error) {
 }
 
 // WriteFile replaces a file inside the roots, or makes a new one in a folder that exists. An existing
-// file keeps its owner and group. If only the last step fails, making the folder durable, the new file
-// is already in place and the error says so.
+// file keeps its owner and group.
 func (h *Host) WriteFile(ctx context.Context, _, path string, data []byte, mode fs.FileMode) error {
 	if err := h.write(ctx, path, data, mode); err != nil {
 		return fmt.Errorf("write %s: %w", path, known(err))
@@ -78,27 +77,30 @@ func (h *Host) write(ctx context.Context, path string, data []byte, mode fs.File
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, name, err := h.open(path)
+	if len(data) > maxFile {
+		return host.ErrTooLarge
+	}
+	folder, name, err := h.open(path)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = folder.Close() }()
 
-	old, err := root.Lstat(name)
+	old, err := folder.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		old = nil
 	} else if err := regular(old, err); err != nil {
 		return err
 	}
-	dir, err := root.Open(filepath.Dir(name))
+	dir, err := folder.Open(".")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
 
 	// The leading dot and the missing ending keep it out of patterns such as conf.d/*.conf.
-	temp := filepath.Join(filepath.Dir(name), ".csm-"+rand.Text())
-	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	temp := ".csm-" + rand.Text()
+	f, err := folder.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -107,13 +109,21 @@ func (h *Host) write(ctx context.Context, path string, data []byte, mode fs.File
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = root.Rename(temp, name)
+		err = folder.Rename(temp, name)
 	}
 	if err != nil {
-		return errors.Join(err, root.Remove(temp))
+		if gone := folder.Remove(temp); !errors.Is(gone, fs.ErrNotExist) {
+			err = errors.Join(err, gone)
+		}
+		return err
 	}
+	return syncFolder(dir)
+}
+
+// syncFolder makes the new name in dir survive a power cut.
+func syncFolder(dir *os.File) error {
 	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("the new file is in place, but a power cut may undo it: %w", err)
+		return fmt.Errorf("%w: %w", host.ErrNotDurable, err)
 	}
 	return nil
 }
@@ -142,9 +152,11 @@ func fill(ctx context.Context, f *os.File, data []byte, mode fs.FileMode, old fs
 	return f.Sync()
 }
 
-// open finds the root that holds path and the name of the file in it, with all links followed.
-// os.Root alone refuses every absolute link, also one that stays inside. It still guards each use of
-// the name, so a link put there after we looked can't lead out. The caller closes the root.
+// open opens the folder of path and returns it with the name of the file in it, all links followed.
+// os.Root alone refuses every absolute link, also one that stays inside. It still opens the folder, so
+// a link put there after we looked can't lead out. From then on everything happens in that one folder:
+// a user who owns it could otherwise swap it between two steps and get a file of someone else.
+// The caller closes the folder.
 func (h *Host) open(path string) (*os.Root, string, error) {
 	for range maxLinks {
 		root, name, err := h.inside(path)
@@ -153,7 +165,10 @@ func (h *Host) open(path string) (*os.Root, string, error) {
 		}
 		next, err := follow(root, name)
 		if err == nil && next == "" {
-			return root, name, nil
+			// Without "/." a pipe swapped in for the folder would hold us for ever.
+			folder, err := root.OpenRoot(filepath.Dir(name) + "/.")
+			_ = root.Close()
+			return folder, filepath.Base(name), err
 		}
 		_ = root.Close()
 		if err != nil {
@@ -168,6 +183,9 @@ func (h *Host) open(path string) (*os.Root, string, error) {
 func (h *Host) inside(path string) (*os.Root, string, error) {
 	if !filepath.IsAbs(path) {
 		return nil, "", fmt.Errorf("%w: not an absolute path", host.ErrNotAllowed)
+	}
+	if dotsAfterName(path) {
+		return nil, "", fmt.Errorf("%w: .. after a folder", host.ErrNotAllowed)
 	}
 	for _, dir := range h.roots {
 		if name, ok := below(dir, path); ok {
@@ -192,6 +210,19 @@ func below(dir, path string) (string, bool) {
 	return name, err == nil && filepath.IsLocal(name)
 }
 
+// dotsAfterName finds paths such as alias/../file. If alias is a link, the system goes up from where it
+// points, and cutting the text goes up from alias, so we would take another file than was meant.
+func dotsAfterName(path string) bool {
+	named := false
+	for part := range strings.SplitSeq(path, "/") {
+		if part == ".." && named {
+			return true
+		}
+		named = named || (part != "" && part != "." && part != "..")
+	}
+	return false
+}
+
 // follow replaces the first link in name and returns the new absolute path, or "" if there is no link.
 func follow(root *os.Root, name string) (string, error) {
 	parts := strings.Split(name, "/")
@@ -210,6 +241,9 @@ func follow(root *os.Root, name string) (string, error) {
 		to, err := root.Readlink(at)
 		if err != nil {
 			return "", err
+		}
+		if dotsAfterName(to) {
+			return "", fmt.Errorf("%w: a link with .. after a folder", host.ErrNotAllowed)
 		}
 		if !filepath.IsAbs(to) {
 			dir, err := filepath.EvalSymlinks(root.Name())
