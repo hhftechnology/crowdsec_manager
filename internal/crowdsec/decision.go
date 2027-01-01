@@ -42,7 +42,8 @@ func unknownFormat(id int64, err error) *DecisionError {
 // newDecision checks what CrowdSec sent and tidies the scope. Every error is a *DecisionError.
 //
 // CrowdSec stores what it is told: "Ip" can hold a network, and "Range" a single address. A scope can be
-// any text, also none. An action can be empty too; that ban can't be used, but the format is the known one.
+// any text, also none. An action can be empty too, and so can the value of a country or AS number; those bans
+// can't be used, but the format is the known one.
 func newDecision(d Decision, left string) (Decision, error) {
 	if d.ID <= 0 {
 		return Decision{}, unknownFormat(0, fmt.Errorf("number %d is not positive", d.ID))
@@ -51,9 +52,6 @@ func newDecision(d Decision, left string) (Decision, error) {
 	if d.Left, err = time.ParseDuration(left); err != nil {
 		return Decision{}, unknownFormat(d.ID, err)
 	}
-	if d.Value == "" {
-		return Decision{}, unknownFormat(d.ID, errors.New("no value"))
-	}
 	switch s := strings.ToLower(d.Scope); s {
 	case "ip", "range":
 		if d.Scope, err = addressScope(d.Value); err != nil {
@@ -61,6 +59,9 @@ func newDecision(d Decision, left string) (Decision, error) {
 		}
 	case "country", "as":
 		d.Scope = s
+		if d.Value == "" {
+			return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no value")}
+		}
 	}
 	if d.Action == "" {
 		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no action")}

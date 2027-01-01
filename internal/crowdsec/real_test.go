@@ -180,9 +180,9 @@ func TestRealStreamAndListAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, c, "decisions", "import", "-i", file)
-	sendAlert(t, "CAPI", "192.0.2.101", false)
-	sendAlert(t, "lists", "192.0.2.102", false)
-	sendAlert(t, "crowdsec", "192.0.2.103", true)         // simulated: in neither
+	sendAlert(t, "CAPI", "Ip", "192.0.2.101", false)
+	sendAlert(t, "lists", "Ip", "192.0.2.102", false)
+	sendAlert(t, "crowdsec", "Ip", "192.0.2.103", true)   // simulated: in neither
 	run(t, c, "decisions", "delete", "-i", "192.0.2.110") // one of an import: cscli still prints it, as ended
 	time.Sleep(time.Second)
 
@@ -206,17 +206,19 @@ func TestRealStreamAndListAgree(t *testing.T) {
 	}
 }
 
-// CrowdSec accepts a ban without an action. Alone, it must not block the full answer.
-func TestRealBanWithoutAction(t *testing.T) {
+// CrowdSec accepts a ban without an action, and one of a country without saying which.
+// Alone, they must not block the full answer.
+func TestRealBansWithoutActionOrValue(t *testing.T) {
 	c := realCscli(t)
 	emptied(t, c)
 	run(t, c, "decisions", "add", "-i", "192.0.2.9", "-t", "")
+	sendAlert(t, "crowdsec", "Country", "", false)
 	followed, listed := &memSink{}, &memSink{}
 	realPull(t, realStream(t, env(t, "LAB_KEY")), followed)
 	if err := c.Decisions(t.Context(), listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(followed.skipped) != 1 || len(listed.skipped) != 1 || len(followed.live)+len(listed.live) != 0 {
+	if len(followed.skipped) != 2 || len(listed.skipped) != 2 || len(followed.live)+len(listed.live) != 0 {
 		t.Errorf("skipped %q and %q", followed.skipped, listed.skipped)
 	}
 }
@@ -282,7 +284,7 @@ func TestRealHundredThousand(t *testing.T) {
 }
 
 // sendAlert makes a ban of another origin, as CrowdSec itself does.
-func sendAlert(t *testing.T, origin, ip string, simulated bool) {
+func sendAlert(t *testing.T, origin, scope, value string, simulated bool) {
 	t.Helper()
 	var login struct{ Token string }
 	post(t, "watchers/login", "", map[string]any{"machine_id": "lab", "password": env(t, "LAB_PASSWORD")}, &login)
@@ -290,9 +292,9 @@ func sendAlert(t *testing.T, origin, ip string, simulated bool) {
 	post(t, "alerts", login.Token, []any{map[string]any{
 		"capacity": 1, "events": []any{}, "events_count": 1, "leakspeed": "1s", "message": "", "scenario": "lab/test",
 		"scenario_hash": "", "scenario_version": "", "simulated": simulated, "start_at": now, "stop_at": now,
-		"source": map[string]any{"scope": "Ip", "value": ip},
+		"source": map[string]any{"scope": scope, "value": value},
 		"decisions": []any{map[string]any{
-			"origin": origin, "scope": "Ip", "value": ip, "type": "ban", "duration": "4h", "scenario": "lab/test", "simulated": simulated,
+			"origin": origin, "scope": scope, "value": value, "type": "ban", "duration": "4h", "scenario": "lab/test", "simulated": simulated,
 		}},
 	}}, new([]string))
 }

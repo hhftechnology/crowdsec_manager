@@ -160,7 +160,7 @@ func TestStreamLeavesOutWhatItCannotRead(t *testing.T) {
 		"id is text":     {`{"id":"2","duration":"1h","scope":"Ip","type":"ban","value":"192.0.2.2"}`, "decision 0: "},
 		"no scope":       {`{"id":2,"duration":"1h","scope":"","type":"ban","value":"192.0.2.2"}`, `decision 2: scope ""`},
 		"no value":       {`{"id":2,"duration":"1h","scope":"Country","type":"ban","value":""}`, "decision 2: no value"},
-		"no action":      {`{"id":2,"duration":"1h","scope":"Ip","value":"192.0.2.2"}`, "decision 2: type is missing"},
+		"no action":      {`{"id":2,"duration":"1h","scope":"Ip","value":"192.0.2.2"}`, "decision 2: type or value is missing"},
 		"null":           {`null`, "decision 0: "},
 		"a list":         {`[1,2]`, "decision 0: "},
 	} {
@@ -203,6 +203,42 @@ func TestBanWithoutActionDoesNotBlock(t *testing.T) {
 	err = cscli(head+"1,cscli,Ip:192.0.2.9,manual '' from 'lab',,,,1,4h0m0s,false,1\n", "", nil).Decisions(t.Context(), sink)
 	if err != nil || len(sink.live) != 0 || len(sink.skipped) != 1 {
 		t.Errorf("cscli: error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
+	}
+}
+
+// CrowdSec takes a country or AS number without a value from other programs, and sends it like this.
+func TestCountryWithoutValueDoesNotBlock(t *testing.T) {
+	sink, err := pull(t, `{"new":[{"id":1,"duration":"1h","scope":"Country","type":"ban","value":""},{"id":2,"duration":"1h","scope":"AS","type":"ban","value":""}],"deleted":[]}`)
+	if err != nil || len(sink.live) != 0 || len(sink.skipped) != 2 {
+		t.Errorf("stream: error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
+	}
+	sink = &memSink{live: map[int64]Decision{7: {ID: 7}}}
+	err = cscli(string(golden(t, "decisions-none.csv"))+"1,x,Country:,r,ban,,,1,4h0m0s,false,1\n", "", nil).Decisions(t.Context(), sink)
+	if err != nil || len(sink.live) != 0 || len(sink.skipped) != 1 {
+		t.Errorf("cscli: error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
+	}
+}
+
+// As many usable as unknown is the limit: a few odd ones must not stop a site for ever.
+func TestHalfOfTheAnswerIsUsable(t *testing.T) {
+	sink, err := pull(t, `{"new":[{"id":1,"duration":"1h","scope":"Ip","type":"ban","value":"192.0.2.1"},{"id":2}],"deleted":[]}`)
+	if err != nil || !slices.Equal(sink.ids(), []int64{1}) || len(sink.skipped) != 1 {
+		t.Errorf("error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
+	}
+}
+
+// A full answer removes nothing, so an unreadable removal in it loses nothing: no reason for another full one,
+// nor to refuse the bans.
+func TestUnreadableRemovalInAFullAnswer(t *testing.T) {
+	s, _ := fakeLAPI(t, body([]byte(`{"new":[],"deleted":[{"id":"1"},{"id":"2"}]}`)), body(golden(t, "stream-idle.json")))
+	sink := &memSink{}
+	for range 2 {
+		if err := s.Pull(t.Context(), sink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(sink.begun, []bool{true, false}) || len(sink.skipped) != 2 {
+		t.Errorf("full answers: %v, skipped %q", sink.begun, sink.skipped)
 	}
 }
 
@@ -265,7 +301,8 @@ func TestStreamRefusesOtherAnswers(t *testing.T) {
 		"type is null":            `{"new":[{"id":1,"duration":"1h","scope":"Ip","type":null,"value":"192.0.2.1"}],"deleted":[]}`,
 		"scope has a new value":   `{"new":[{"id":1,"duration":"1h","scope":"Address","type":"ban","value":"192.0.2.1"}],"deleted":[]}`,
 		"value in a new form":     `{"new":[{"id":1,"duration":"1h","scope":"Ip","type":"ban","value":"192.0.2.1:0"}],"deleted":[]}`,
-		"country without value":   `{"new":[{"id":1,"duration":"1h","scope":"Country","type":"ban","value":""}],"deleted":[]}`,
+		"country, value renamed":  `{"new":[{"id":1,"duration":"1h","scope":"Country","type":"ban","code":"FR"}],"deleted":[]}`,
+		"more unknown than used":  `{"new":[{"id":1,"duration":"1h","scope":"Ip","type":"ban","value":"192.0.2.1"},{"id":2},{"id":3}],"deleted":[]}`,
 		"one ended, one unknown":  `{"new":[{"id":1,"duration":"0s","scope":"Ip","type":"ban","value":"192.0.2.1"},{"id":2}],"deleted":[]}`,
 		"malformed between items": `{"new":[{"id":1} {"id":2}],"deleted":[]}`,
 	} {
