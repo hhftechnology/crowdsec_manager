@@ -38,7 +38,8 @@ func readMigrations(from fs.FS) ([]migration, error) {
 }
 
 // refuseNewer keeps an older program away from a database that it does not understand.
-// It uses a connection of its own that cannot write, and leaves no file behind.
+// It uses a connection of its own that cannot write. After a clean stop it leaves no file behind;
+// after a crash SQLite may create the -shm file again to read the -wal file.
 func (db *DB) refuseNewer(ctx context.Context, newest int) (err error) {
 	if _, err := os.Stat(db.path); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -70,7 +71,10 @@ func version(ctx context.Context, from asker) (int, error) {
 
 // migrate runs what is missing, each step in its own transaction. Data that exists is backed up
 // once, before the first step.
-func (db *DB) migrate(ctx context.Context, steps []migration) error {
+//
+// Foreign keys are off meanwhile, as SQLite advises for rebuilding a table: otherwise dropping the
+// old one deletes all that belongs to it. Inside a transaction the setting would have no effect.
+func (db *DB) migrate(ctx context.Context, steps []migration) (err error) {
 	reached, err := version(ctx, db.write)
 	if err != nil {
 		return fmt.Errorf("read the version of %s: %w", db.path, err)
@@ -80,10 +84,20 @@ func (db *DB) migrate(ctx context.Context, steps []migration) error {
 			return err
 		}
 	}
+	if reached == len(steps) {
+		return nil
+	}
+	defer func() { err = errors.Join(err, db.foreignKeys(context.WithoutCancel(ctx), true)) }()
+	if err := db.foreignKeys(ctx, false); err != nil {
+		return err
+	}
 	for n := reached + 1; n <= len(steps); n++ {
 		step := steps[n-1]
 		err := db.inTx(ctx, "run migration "+step.name, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, step.text); err != nil {
+				return err
+			}
+			if err := checkReferences(ctx, tx); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", n)) // takes no parameters
@@ -94,6 +108,35 @@ func (db *DB) migrate(ctx context.Context, steps []migration) error {
 		}
 	}
 	return nil
+}
+
+// foreignKeys switches the setting on the writing connection and makes sure that it took.
+func (db *DB) foreignKeys(ctx context.Context, on bool) error {
+	_, err := db.write.ExecContext(ctx, fmt.Sprintf("PRAGMA foreign_keys = %t", on))
+	var got bool
+	if err == nil {
+		err = db.write.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&got)
+	}
+	if err == nil && got != on {
+		err = errors.New("SQLite ignored it")
+	}
+	if err != nil {
+		return fmt.Errorf("set foreign keys to %t in %s: %w", on, db.path, err)
+	}
+	return nil
+}
+
+// checkReferences returns an error for the first row that belongs to something that is not there.
+func checkReferences(ctx context.Context, tx *sql.Tx) error {
+	var table, parent string
+	err := tx.QueryRowContext(ctx, `SELECT "table", parent FROM pragma_foreign_key_check`).Scan(&table, &parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("a row in %s belongs to a row in %s that is not there", table, parent)
+	}
+	return err
 }
 
 // backupBefore may find the backup of an earlier try. Replacing it is right: that try changed

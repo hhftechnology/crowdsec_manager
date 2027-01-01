@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -158,5 +159,114 @@ func TestMigrationNumbers(t *testing.T) {
 				t.Errorf("got %v, want an error that names %s", err, extra)
 			}
 		})
+	}
+}
+
+// The way SQLite describes for changing a table: a new one, copy, drop, rename.
+const rebuildSite = `
+CREATE TABLE site_new (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  setup TEXT NOT NULL, reach TEXT NOT NULL, seen INTEGER) STRICT;
+INSERT INTO site_new SELECT id, slug, name, setup, reach, seen FROM site;
+DROP TABLE site;
+ALTER TABLE site_new RENAME TO site;
+`
+
+func TestRebuildingATableKeepsWhatBelongsToIt(t *testing.T) {
+	dir := t.TempDir()
+	db := open(t, dir)
+	site := addSite(t, db, "harbor")
+	put(t, db, site, true, ipBan(1, "192.0.2.1"))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dangling := rebuildSite + "DELETE FROM site;"
+	_, err := openWith(t.Context(), dir, withMore(t, map[string]string{"0002_site.sql": dangling}))
+	if err == nil || !strings.Contains(err.Error(), "0002_site.sql") || !strings.Contains(err.Error(), "decision") {
+		t.Fatalf("got %v, want an error that names the migration and the table", err)
+	}
+	checkVersion1(t, filepath.Join(dir, "manager.db"))
+
+	db, err = openWith(t.Context(), dir, withMore(t, map[string]string{"0002_site.sql": rebuildSite}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got := at(t, db, site, "192.0.2.1"); !slices.Equal(got, []int64{1}) {
+		t.Errorf("found %v: rebuilding site deleted its bans", got)
+	}
+	if got := number(t, db.write, "PRAGMA foreign_keys"); got != 1 {
+		t.Error("foreign keys stayed off after the migration")
+	}
+}
+
+// A later migration can only replace a CHECK that has a name.
+func TestEveryCheckHasAName(t *testing.T) {
+	text, err := migrations.ReadFile("migrations/0001_start.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, checks := "", 0
+	for line := range strings.Lines(string(text)) {
+		if rest, ok := strings.CutPrefix(line, "CREATE TABLE "); ok {
+			table, _, _ = strings.Cut(rest, " ")
+		}
+		if !strings.Contains(line, "CHECK (") {
+			continue
+		}
+		checks++
+		if want := "CONSTRAINT " + table + "_" + strings.Fields(line)[0] + " CHECK ("; !strings.Contains(line, want) {
+			t.Errorf("want %q in: %s", want, line)
+		}
+	}
+	if checks != 9 {
+		t.Errorf("found %d checks, want 9", checks)
+	}
+}
+
+// transactionWord returns the first statement word that would end or nest the transaction of a migration.
+func transactionWord(text string) string {
+	text = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|"[^"]*"`).ReplaceAllString(text, " ")
+	inTrigger := false // its body has statements of its own, up to an END
+	for statement := range strings.SplitSeq(text, ";") {
+		words := strings.Fields(strings.ToUpper(statement))
+		if len(words) == 0 {
+			continue
+		}
+		if inTrigger {
+			inTrigger = words[0] != "END"
+			continue
+		}
+		if slices.Contains([]string{"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT"}, words[0]) {
+			return words[0]
+		}
+		inTrigger = words[0] == "CREATE" && slices.Contains(words[1:min(3, len(words))], "TRIGGER")
+	}
+	return ""
+}
+
+func TestMigrationsLeaveTheTransactionAlone(t *testing.T) {
+	for text, want := range map[string]string{
+		"CREATE TABLE a (b); commit;":  "COMMIT",
+		"/* x */ BEGIN IMMEDIATE;":     "BEGIN",
+		"-- COMMIT;\nSELECT 'a; END;'": "",
+		"CREATE TEMP TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; SELECT CASE 1 WHEN 1 THEN 2 END; END; SAVEPOINT x;": "SAVEPOINT",
+		"CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; END;":                                                    "",
+	} {
+		if got := transactionWord(text); got != want {
+			t.Errorf("%s: got %q, want %q", text, got, want)
+		}
+	}
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no migrations: %v", err)
+	}
+	for _, name := range names {
+		text, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if word := transactionWord(string(text)); word != "" {
+			t.Errorf("%s holds %s; each migration already runs in a transaction", name, word)
+		}
 	}
 }

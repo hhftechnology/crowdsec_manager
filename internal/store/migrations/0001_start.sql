@@ -1,15 +1,15 @@
--- Example schema. Everything belongs to a site. Text that repeats is stored once.
+-- The first version of the database. Everything belongs to a site. Text that repeats is stored once.
 -- Times are seconds since 1970. Addresses are 4 or 16 bytes, so ranges compare correctly.
 
 CREATE TABLE site (
-  id     INTEGER PRIMARY KEY,
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,  -- a number is never used again, so nothing late reaches another site
   slug   TEXT NOT NULL UNIQUE,               -- used in API addresses
   name   TEXT NOT NULL,
-  setup  TEXT NOT NULL CHECK (setup IN ('independent','pangolin','pangolin_tunnel','standalone')),
-  reach  TEXT NOT NULL CHECK (reach IN ('docker','local','helper')),
-  package INTEGER NOT NULL DEFAULT 0 CHECK (package IN (0,1)),  -- 1: CrowdSec is a system package, 0: a container
-  entry  TEXT NOT NULL DEFAULT 'port' CHECK (entry IN ('port','pangolin','cloudflare','tailscale','home')),
-  paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0,1)),
+  setup  TEXT NOT NULL CONSTRAINT site_setup CHECK (setup IN ('independent','pangolin','pangolin_tunnel','standalone')),
+  reach  TEXT NOT NULL CONSTRAINT site_reach CHECK (reach IN ('docker','local','helper')),
+  package INTEGER NOT NULL DEFAULT 0 CONSTRAINT site_package CHECK (package IN (0,1)),  -- 1: CrowdSec is a system package, 0: a container
+  entry  TEXT NOT NULL DEFAULT 'port' CONSTRAINT site_entry CHECK (entry IN ('port','pangolin','cloudflare','tailscale','home')),
+  paused INTEGER NOT NULL DEFAULT 0 CONSTRAINT site_paused CHECK (paused IN (0,1)),
   seen   INTEGER                             -- last contact; NULL means never
 ) STRICT;
 
@@ -18,7 +18,7 @@ CREATE TABLE reader (
   id       INTEGER PRIMARY KEY,
   site     INTEGER NOT NULL REFERENCES site(id) ON DELETE CASCADE,
   name     TEXT NOT NULL,                    -- its name in `cscli machines list`
-  reach    TEXT NOT NULL CHECK (reach IN ('docker','local','helper','none')),  -- none: we only see that it reports
+  reach    TEXT NOT NULL CONSTRAINT reader_reach CHECK (reach IN ('docker','local','helper','none')),  -- none: we only see that it reports
   approved INTEGER NOT NULL DEFAULT 0,
   seen     INTEGER,
   UNIQUE (site, name)
@@ -29,7 +29,7 @@ CREATE TABLE source (
   id         INTEGER PRIMARY KEY,
   reader     INTEGER NOT NULL REFERENCES reader(id) ON DELETE CASCADE,
   proxy      INTEGER REFERENCES proxy(id) ON DELETE CASCADE,  -- NULL: not a proxy's log
-  kind       TEXT NOT NULL CHECK (kind IN ('file','docker','journal','syslog','waf','other')),
+  kind       TEXT NOT NULL CONSTRAINT source_kind CHECK (kind IN ('file','docker','journal','syslog','waf','other')),
   place      TEXT NOT NULL,                  -- path, container or unit
   type       TEXT NOT NULL,                  -- CrowdSec's label, for example nginx
   read       INTEGER NOT NULL DEFAULT 0,     -- lines since midnight
@@ -42,8 +42,8 @@ CREATE TABLE proxy (
   id    INTEGER PRIMARY KEY,
   site  INTEGER NOT NULL REFERENCES site(id) ON DELETE CASCADE,
   kind  TEXT NOT NULL,
-  reach TEXT NOT NULL CHECK (reach IN ('docker','local','helper')),
-  blocks INTEGER NOT NULL DEFAULT 0 CHECK (blocks IN (0,1)),  -- a test ban reached it
+  reach TEXT NOT NULL CONSTRAINT proxy_reach CHECK (reach IN ('docker','local','helper')),
+  blocks INTEGER NOT NULL DEFAULT 0 CONSTRAINT proxy_blocks CHECK (blocks IN (0,1)),  -- a test ban reached it
   conf  TEXT NOT NULL DEFAULT '{}'           -- module settings; secrets are encrypted elsewhere
 ) STRICT;
 CREATE INDEX proxy_site ON proxy(site);
