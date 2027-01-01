@@ -1,4 +1,4 @@
 id,source,ip,reason,action,country,as,events_count,expiration,simulated,alert_id
 3,cscli,Ip:2001:db8:4c::17,bad bot,captcha,,,1,1h0m0s,false,3
-2,cscli,Range:198.51.100.0/28,"Repeated, ""quoted"" reason",ban,,,1,23h59m59s,false,2
-1,cscli,Ip:203.0.113.48,crowdsecurity/http-probing,ban,,,1,3h59m59s,false,1
+2,cscli,Range:198.51.100.0/28,"Repeated, ""quoted"" reason",ban,,,1,24h0m0s,false,2
+1,cscli,Ip:203.0.113.48,crowdsecurity/http-probing,ban,,,1,4h0m0s,false,1

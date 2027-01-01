@@ -3,6 +3,7 @@
 package crowdsec
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -12,33 +13,61 @@ import (
 // Decision is one ban, captcha or throttle.
 type Decision struct {
 	ID       int64
-	Origin   string // who made it: crowdsec, cscli, CAPI, lists
-	Scope    string // ip, range, country, as
-	Value    string
+	Origin   string // who made it: crowdsec, cscli, cscli-import, console, CAPI, lists
+	Scope    string // ip, range, country, as, or a name that a profile made up; the first four are lower case
+	Value    string // for ip an address, for range a network; written as CrowdSec sent it
 	Reason   string
-	Action   string // ban, captcha, throttle
-	Left     time.Duration
-	Simulate bool
+	Action   string        // ban, captcha, throttle
+	Left     time.Duration // can be 0 or less in DecodeDecisionsCSV: then it has ended
+	Simulate bool          // only recorded, nobody is stopped; a Sink never gets one
 }
 
-// Validate checks values that will be stored or shown.
-func (d Decision) Validate() error {
+// DecisionError is one decision that could not be used. The rest of the answer is not affected.
+type DecisionError struct {
+	ID     int64 // 0 when even that could not be read
+	Err    error
+	format bool // CrowdSec wrote it in a way we don't know, so it isn't what somebody typed in
+}
+
+func (e *DecisionError) Error() string { return fmt.Sprintf("decision %d: %v", e.ID, e.Err) }
+func (e *DecisionError) Unwrap() error { return e.Err }
+
+// newDecision checks what CrowdSec sent and tidies the scope. Every error is a *DecisionError.
+//
+// CrowdSec stores what it is told: "Ip" can hold a network, and "Range" a single address.
+func newDecision(d Decision, left string) (Decision, error) {
 	if d.ID <= 0 {
-		return fmt.Errorf("decision id %d: must be positive", d.ID)
+		return Decision{}, &DecisionError{Err: fmt.Errorf("number %d is not positive", d.ID), format: true}
 	}
-	switch d.Scope {
-	case "ip":
-		if _, err := netip.ParseAddr(d.Value); err != nil {
-			return fmt.Errorf("decision %d: %w", d.ID, err)
+	var err error
+	if d.Left, err = time.ParseDuration(left); err != nil {
+		return Decision{}, &DecisionError{ID: d.ID, Err: err, format: true}
+	}
+	if d.Action == "" {
+		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no action"), format: true}
+	}
+	switch s := strings.ToLower(d.Scope); s {
+	case "ip", "range":
+		if d.Scope, err = addressScope(d.Value); err != nil {
+			return Decision{}, &DecisionError{ID: d.ID, Err: err}
 		}
-	case "range":
-		if _, err := netip.ParsePrefix(d.Value); err != nil {
-			return fmt.Errorf("decision %d: %w", d.ID, err)
-		}
+	case "country", "as":
+		d.Scope = s
 	case "":
-		return fmt.Errorf("decision %d: no scope", d.ID)
+		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no scope")}
 	}
-	return nil
+	if d.Value == "" {
+		return Decision{}, &DecisionError{ID: d.ID, Err: errors.New("no value")}
+	}
+	return d, nil
 }
 
-func scope(s string) string { return strings.ToLower(s) }
+func addressScope(value string) (string, error) {
+	if a, err := netip.ParseAddr(value); err == nil && a.Zone() == "" {
+		return "ip", nil
+	}
+	if _, err := netip.ParsePrefix(value); err != nil {
+		return "", fmt.Errorf("%q is not an address or a network", value)
+	}
+	return "range", nil
+}
