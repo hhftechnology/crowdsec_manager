@@ -1,4 +1,101 @@
-// Command crowdsec-manager is the CrowdSec Manager server.
+// Command crowdsec-manager runs CrowdSec Manager, the server that looks after CrowdSec for people.
 package main
 
-func main() {}
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"syscall"
+
+	"github.com/hhftechnology/crowdsec-manager/internal/platform"
+)
+
+// version is set by the release build with -ldflags -X main.version.
+var version string
+
+const usage = `usage: crowdsec-manager <command>
+
+Commands:
+  serve    run the server
+  version  say which build this is
+`
+
+func main() {
+	// What net/http logs by itself goes through slog too.
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run is the whole program. It returns 0 for success, 1 for failure and 2 for wrong use.
+func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	var command string
+	if len(args) > 0 {
+		command = args[0]
+	}
+	switch {
+	case command == "serve" && len(args) == 1:
+		return serve(ctx, environ, slog.New(slog.NewTextHandler(stderr, nil)))
+	case command == "version" && len(args) == 1:
+		info, _ := debug.ReadBuildInfo()
+		_, _ = fmt.Fprintln(stdout, describeVersion(version, info))
+		return 0
+	case command != "" && command != "serve" && command != "version":
+		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", command)
+	}
+	_, _ = io.WriteString(stderr, usage)
+	return 2
+}
+
+func serve(ctx context.Context, environ []string, log *slog.Logger) int {
+	for _, name := range platform.OldSettings(environ) {
+		log.Warn(name + " is a v2 setting and does nothing in v3")
+	}
+	cfg, err := platform.LoadConfig(environ)
+	if err != nil {
+		log.Error("bad settings", "error", err)
+		return 1
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", health)
+	ready := func(a net.Addr) { log.Info("listening", "address", a.String()) }
+	if err := platform.Serve(ctx, cfg.Addr, mux, ready); err != nil {
+		log.Error("server failed", "error", err)
+		return 1
+	}
+	log.Info("stopped")
+	return 0
+}
+
+func health(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	// A write fails only when the caller has gone, and then nobody is left to tell.
+	_, _ = io.WriteString(w, `{"status":"ok"}`)
+}
+
+// describeVersion is the line that the version command prints. info may be nil.
+func describeVersion(override string, info *debug.BuildInfo) string {
+	name, commit := override, "unknown"
+	if info != nil {
+		if name == "" {
+			name = info.Main.Version
+		}
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" {
+				commit = s.Value
+			}
+		}
+	}
+	if name == "" {
+		name = "(devel)"
+	}
+	return fmt.Sprintf("crowdsec-manager %s (commit %s)", name, commit)
+}
