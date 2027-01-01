@@ -7,6 +7,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -75,7 +77,8 @@ func TestExpiredCertificateGetsNoPassword(t *testing.T) {
 	}
 }
 
-// The same for the password of a system proxy. Proxy settings are read once per program, so this starts itself again.
+// The same for the password of a system proxy, also when only a redirect leads to it.
+// Proxy settings are read once per program, so this starts itself again.
 func TestExpiredProxyGetsNoPassword(t *testing.T) {
 	if p := os.Getenv("LINK_TEST_ROOT"); p != "" {
 		pemRoot, err := os.ReadFile(p)
@@ -84,19 +87,27 @@ func TestExpiredProxyGetsNoPassword(t *testing.T) {
 		}
 		roots := x509.NewCertPool()
 		roots.AppendCertsFromPEM(pemRoot)
-		_, err = dial(t.Context(), &url.URL{Scheme: "https", Host: "manager.invalid"}, "cabin", &tls.Config{RootCAs: roots, Time: clock(87600 * time.Hour)})
-		if err == nil || !strings.Contains(err.Error(), "clock") || strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("got %v", err)
+		redirect := httptest.NewServer(http.RedirectHandler("http://other.invalid/", http.StatusFound))
+		defer redirect.Close()
+		for _, to := range []string{"https://manager.invalid", redirect.URL} { // no proxy is used for 127.0.0.1
+			u, err := url.Parse(to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = dial(t.Context(), u, "cabin", &tls.Config{RootCAs: roots, Time: clock(87600 * time.Hour)})
+			if err == nil || !strings.Contains(err.Error(), "clock") || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("%s: %v", to, err)
+			}
 		}
 		return
 	}
 	t.Parallel()
 	var calls atomic.Int32
-	u, _ := httpsManager(t, net.IPv4(127, 0, 0, 1), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	u, roots := httpsManager(t, net.IPv4(127, 0, 0, 1), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusBadGateway)
 	}))
-	conn, err := (&tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}}).DialContext(t.Context(), "tcp", u.Host)
+	conn, err := (&tls.Dialer{Config: &tls.Config{RootCAs: roots}}).DialContext(t.Context(), "tcp", u.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +119,7 @@ func TestExpiredProxyGetsNoPassword(t *testing.T) {
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExpiredProxyGetsNoPassword$")
 	u.User = url.UserPassword("me", "hunter2")
-	cmd.Env = append(os.Environ(), "LINK_TEST_ROOT="+root, "HTTPS_PROXY="+u.String(), "https_proxy=", "NO_PROXY=", "no_proxy=")
+	cmd.Env = append(os.Environ(), "LINK_TEST_ROOT="+root, "HTTPS_PROXY="+u.String(), "HTTP_PROXY="+u.String(), "NO_PROXY=", "no_proxy=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
@@ -156,8 +167,18 @@ func TestClientKeepsToItsContext(t *testing.T) {
 func TestSameKeyOnBothEnds(t *testing.T) {
 	t.Parallel()
 	pub, key, _ := ed25519.GenerateKey(nil)
-	if _, err := config(key, pub); err == nil {
-		t.Error("a copied key is not noticed")
+	for name, start := range map[string]func(net.Conn) error{
+		"helper":  func(c net.Conn) error { return Serve(t.Context(), c, key, pub, http.NotFoundHandler()) },
+		"manager": func(c net.Conn) error { _, err := Client(t.Context(), c, key, pub, time.Minute); return err },
+	} {
+		a, b := net.Pipe()
+		if err := start(a); err == nil || !strings.Contains(err.Error(), "same key") {
+			t.Errorf("%s: a copied key is not noticed: %v", name, err)
+		}
+		_ = b.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := b.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Errorf("%s: the connection is still open: %v", name, err)
+		}
 	}
 }
 

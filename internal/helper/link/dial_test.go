@@ -201,7 +201,7 @@ func TestNoSecretInErrors(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 	for _, host := range []string{strings.TrimPrefix(page.URL, "http://"), strings.TrimPrefix(gone.URL, "http://")} {
-		for _, to := range []string{"me:hunter2@" + host, "http://hunter2@" + host, "http://me:hunter2@" + host, "http://" + host + "/?token=hunter2", "http://" + host + "/#hunter2"} {
+		for _, to := range []string{"me:hunter2@" + host, "http://hunter2@" + host, "http://me:hunter2@" + host, "http://" + host + "/?token=hunter2", "http://" + host + "/#hunter2", "http://localhost:12/hunter2@" + host} {
 			_, err := link.Dial(t.Context(), address(t, to), "cabin")
 			if err == nil || strings.Contains(err.Error(), "hunter2") {
 				t.Errorf("%s: %v", to, err)

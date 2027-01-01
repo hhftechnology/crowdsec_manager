@@ -35,7 +35,7 @@ var ErrWrongKey = errors.New("the other side has a different key than when it wa
 func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25519.PublicKey, h http.Handler) error {
 	cfg, err := config(own, manager)
 	if err != nil {
-		return err
+		return errors.Join(err, c.Close())
 	}
 	tc := tls.Server(c, cfg)
 	if err := handshake(ctx, tc); err != nil {
@@ -63,7 +63,7 @@ func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25
 func Client(ctx context.Context, c net.Conn, own ed25519.PrivateKey, helper ed25519.PublicKey, idle time.Duration) (*http.ClientConn, error) {
 	cfg, err := config(own, helper)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.Close())
 	}
 	tc := tls.Client(c, cfg)
 	if err := handshake(ctx, tc); err != nil {

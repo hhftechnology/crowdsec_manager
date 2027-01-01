@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -27,8 +28,8 @@ func Dial(ctx context.Context, manager *url.URL, name string) (net.Conn, error) 
 }
 
 func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (net.Conn, error) {
-	if (manager.Scheme != "http" && manager.Scheme != "https") || manager.Hostname() == "" {
-		// Without the address: a password in a mistyped one can be anywhere.
+	if (manager.Scheme != "http" && manager.Scheme != "https") || manager.Hostname() == "" || strings.Contains(manager.Path, "@") {
+		// Without the address: a password in a mistyped one can be anywhere, also in what looks like a folder.
 		return nil, errors.New("the address of the manager must look like https://name or http://name:8080")
 	}
 	if err := checkName(name); err != nil {
@@ -36,47 +37,45 @@ func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	c, err := call(ctx, manager, name, cfg)
+	c, err := call(ctx, manager, name, cfg, http.ProxyFromEnvironment)
 	bad, ok := errors.AsType[x509.CertificateInvalidError](err)
 	if !ok || bad.Reason != x509.Expired || bad.Cert == nil {
 		return c, err
 	}
 	// Our clock may be wrong by years. Then look at the certificate as of its first day; everything else about it
 	// must still be right. What goes through the connection is safe without it, because of the keys inside.
-	// A password in the address is not: an expired certificate may be a stolen one, so then we stop.
+	// A login for a web server or proxy on the way is not. An expired certificate may be a stolen one, so it gets none.
+	// Only if our clock is behind, a stolen one can pass as not valid yet. Boards that start in 1970 need that.
+	proxy := http.ProxyFromEnvironment
 	now := time.Now
 	if cfg.Time != nil {
 		now = cfg.Time
 	}
-	if now().After(bad.Cert.NotAfter) && sendsPassword(manager) {
-		return nil, fmt.Errorf("%w; is the clock of this machine right? It says %s", err, now().Format(time.DateOnly))
+	if now().After(bad.Cert.NotAfter) {
+		refused := fmt.Errorf("%w; is the clock of this machine right? It says %s", err, now().Format(time.DateOnly))
+		if manager.User != nil {
+			return nil, refused
+		}
+		proxy = func(r *http.Request) (*url.URL, error) { // asked again after each redirect
+			p, err := http.ProxyFromEnvironment(r)
+			if err == nil && p != nil && p.User != nil {
+				return nil, refused
+			}
+			return p, err
+		}
 	}
 	cfg = cfg.Clone()
 	cfg.Time = func() time.Time { return bad.Cert.NotBefore }
-	return call(ctx, manager, name, cfg)
+	return call(ctx, manager, name, cfg, proxy)
 }
 
-// sendsPassword says whether a call shows a login to the manager's web server or to a system proxy.
-func sendsPassword(manager *url.URL) bool {
-	if manager.User != nil {
-		return true
-	}
-	for _, scheme := range []string{"http", "https"} { // a redirect can lead from one to the other
-		p, err := http.ProxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: scheme, Host: manager.Host}})
-		if err != nil || (p != nil && p.User != nil) {
-			return true
-		}
-	}
-	return false
-}
-
-func call(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (net.Conn, error) {
+func call(ctx context.Context, manager *url.URL, name string, cfg *tls.Config, proxy func(*http.Request) (*url.URL, error)) (net.Conn, error) {
 	u := manager.JoinPath(path)
 	u.RawQuery = url.Values{"name": {name}}.Encode()
 	var p http.Protocols
 	p.SetHTTP1(true) // WebSocket needs it
 	h := &http.Client{
-		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg, Protocols: &p, DisableKeepAlives: true},
+		Transport:     &http.Transport{Proxy: proxy, TLSClientConfig: cfg, Protocols: &p, DisableKeepAlives: true},
 		CheckRedirect: checkRedirect,
 	}
 	c, answer, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: h}) //nolint:bodyclose // the library says: never close it
