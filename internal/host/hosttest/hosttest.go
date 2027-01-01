@@ -7,7 +7,9 @@ import (
 	"io"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
 )
@@ -35,6 +37,7 @@ func Run(t *testing.T, h host.Host, target, dir string) {
 		{"input arrives whole", wholeInput},
 		{"no input and no writers", nothingAttached},
 		{"input nobody reads", unreadInput},
+		{"output nobody takes", brokenOutput},
 		{"cancelled command", cancelledCommand},
 		{"target names the machine", targetExec},
 		{"write and read back", writeRead},
@@ -183,9 +186,55 @@ func nothingAttached(t *testing.T, k kit) {
 }
 
 func unreadInput(t *testing.T, k kit) {
-	if _, _, err := k.run(t, strings.NewReader(strings.Repeat("x", 1<<20)), "true"); err != nil {
+	var in bytes.Buffer
+	for range 5 {
+		in.WriteString(strings.Repeat("x", 1<<20))
+		if _, _, err := k.run(t, &in, "true"); err != nil {
+			t.Errorf("a command may ignore its input: %v", err)
+		}
+		in.Reset() // the race detector can see a host that still reads
+	}
+
+	slow := &slowReader{}
+	if _, _, err := k.run(t, slow, "true"); err != nil {
 		t.Errorf("a command may ignore its input: %v", err)
 	}
+	if slow.reading.Load() {
+		t.Error("the host still reads the input after Exec returned")
+	}
+}
+
+// slowReader is in the middle of a Read when a short command ends.
+type slowReader struct{ reading atomic.Bool }
+
+func (s *slowReader) Read(p []byte) (int, error) {
+	s.reading.Store(true)
+	defer s.reading.Store(false)
+	<-time.After(500 * time.Millisecond)
+	return len(p), nil
+}
+
+// brokenOutput stops a long output halfway, as a limit or a closed page does. The caller has to get
+// its own error back, not the code of a command that could not write any more.
+func brokenOutput(t *testing.T, k kit) {
+	limit := errors.New("limit")
+	argv := []string{"head", "-c", "10000000", "/dev/zero"}
+	err := k.host.Exec(t.Context(), k.target, argv, nil, &limited{left: 1 << 20, err: limit}, nil)
+	if !errors.Is(err, limit) {
+		t.Errorf("err = %v, want the error of the writer", err)
+	}
+}
+
+type limited struct {
+	left int
+	err  error
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.left -= len(p); l.left < 0 {
+		return 0, l.err
+	}
+	return len(p), nil
 }
 
 func targetExec(t *testing.T, k kit) {

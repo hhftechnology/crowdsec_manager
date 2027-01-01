@@ -35,6 +35,14 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// waitReaped waits until we have collected our own child, so it is not even a zombie.
+func waitReaped(t *testing.T, pid int) {
+	t.Helper()
+	eventually(t, fmt.Sprintf("process %d is collected", pid), func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+}
+
 // waitGone accepts a zombie only when it is not ours: the system's first process collects those.
 func waitGone(t *testing.T, pid int) {
 	t.Helper()

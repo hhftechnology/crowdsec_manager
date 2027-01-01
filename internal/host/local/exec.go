@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -15,30 +17,57 @@ import (
 )
 
 const (
-	// waitDelay is how long output may stay open after a command ended, for example because
-	// something it left in the background still holds it.
+	// waitDelay is how long we wait after a command ended: for output that something it left in the
+	// background still holds open, and for a Read of its input that is still running.
 	waitDelay = 2 * time.Second
 	maxStderr = 4 << 10
 )
 
-// command makes a command that is killed with everything it started when ctx ends.
+// command makes a command whose process group is killed when ctx ends.
 func command(ctx context.Context, argv ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // running the caller's argument list is the job; there is no shell
+	cmd.Env = environment()
 	cmd.WaitDelay = waitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	return cmd
 }
 
+// environment leaves out what a command has no business knowing, such as our own secrets.
+func environment() []string {
+	env := []string{} // nil would mean all of it
+	for _, pair := range os.Environ() {
+		name, _, _ := strings.Cut(pair, "=")
+		switch strings.ToUpper(name) {
+		case "PATH", "HOME", "LANG", "TZ", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+			env = append(env, pair)
+		default:
+			if strings.HasPrefix(name, "LC_") {
+				env = append(env, pair)
+			}
+		}
+	}
+	return env
+}
+
+// wait waits for cmd and kills what it left behind, if that is in the way or no longer wanted.
+func wait(ctx context.Context, cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // mostly there is nobody left
+	}
+	return err
+}
+
 func run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader, stdout, stderr io.Writer) error {
-	var mu sync.Mutex
+	var out outputs
 	end := &tail{}
 	cmd.Stderr = end
 	if stdout != nil {
-		cmd.Stdout = &locked{&mu, stdout}
+		cmd.Stdout = &output{&out, stdout}
 	}
 	if stderr != nil {
-		cmd.Stderr = io.MultiWriter(end, &locked{&mu, stderr})
+		cmd.Stderr = io.MultiWriter(end, &output{&out, stderr})
 	}
 	// os/exec would wait for its own copy of stdin, also when the command is long gone.
 	var in io.WriteCloser
@@ -51,30 +80,36 @@ func run(ctx context.Context, cmd *exec.Cmd, stdin io.Reader, stdout, stderr io.
 	if err := cmd.Start(); err != nil {
 		return notStarted(err)
 	}
-	broken := make(chan error, 1)
+	fed := make(chan error, 1)
 	if stdin != nil {
-		go feed(in, stdin, broken)
+		go func() { fed <- feed(in, stdin) }()
+	} else {
+		fed <- nil
 	}
-	err := cmd.Wait()
+	err := wait(ctx, cmd)
+	var readErr error
 	select {
-	case readErr := <-broken:
-		if ctx.Err() == nil {
-			return fmt.Errorf("read the input of a command: %w", readErr)
-		}
-	default:
+	case readErr = <-fed:
+	case <-time.After(waitDelay): // the Read hangs, and nothing can stop it
+	}
+	switch {
+	case ctx.Err() != nil && (err != nil || readErr != nil || out.err != nil):
+		return fmt.Errorf("run a command: %w", ctx.Err())
+	case out.err != nil:
+		return fmt.Errorf("pass on the output of a command: %w", out.err)
+	case readErr != nil:
+		return fmt.Errorf("read the input of a command: %w", readErr)
 	}
 	return failure(ctx, err, end)
 }
 
-// feed copies stdin and then closes in. An error of stdin is reported before the command can see the
-// end of its input, so half an input is never taken for all of it. That a command stops reading is fine.
-func feed(in io.WriteCloser, stdin io.Reader, broken chan<- error) {
+// feed copies stdin and then closes in. It returns only an error of stdin: the command got half of its
+// input then. That a command stops reading is fine.
+func feed(in io.WriteCloser, stdin io.Reader) error {
 	src := &source{Reader: stdin}
 	_, _ = io.Copy(in, src)
-	if src.err != nil {
-		broken <- src.err
-	}
 	_ = in.Close()
+	return src.err
 }
 
 // source remembers why reading failed, to tell it from a failure to write.
@@ -117,16 +152,26 @@ func failure(ctx context.Context, err error, stderr *tail) error {
 	return &host.ExitError{Code: code, Stderr: string(stderr.last)}
 }
 
-// locked lets one writer take both outputs, which arrive at the same time.
-type locked struct {
-	mu *sync.Mutex
-	w  io.Writer
+// outputs lets one writer take both outputs, which arrive at the same time. It remembers the first
+// error of a writer, because the command then ends with an error of its own.
+type outputs struct {
+	mu  sync.Mutex
+	err error
 }
 
-func (l *locked) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(p)
+type output struct {
+	*outputs
+	w io.Writer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n, err := o.w.Write(p)
+	if err != nil && o.err == nil {
+		o.err = err
+	}
+	return n, err
 }
 
 // tail keeps the last 4 KB written to it.

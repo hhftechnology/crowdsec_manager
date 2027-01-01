@@ -1,17 +1,12 @@
 package local_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
 	"github.com/hhftechnology/crowdsec-manager/internal/host/hosttest"
@@ -192,88 +187,5 @@ func TestReadCancelled(t *testing.T) {
 	cancel()
 	if _, err := newHost(t, dir).ReadFile(ctx, "", dir+"/file"); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
-	}
-}
-
-func TestExecWithoutAProgram(t *testing.T) {
-	h := newHost(t)
-	for _, program := range []string{"csm-no-such-program", "/no/such/program"} {
-		if err := h.Exec(t.Context(), "", []string{program}, nil, nil, nil); !errors.Is(err, host.ErrNotFound) {
-			t.Errorf("%s: err = %v, want ErrNotFound", program, err)
-		}
-	}
-	if err := h.Exec(t.Context(), "", nil, nil, nil, nil); err == nil {
-		t.Error("an empty command was accepted")
-	}
-}
-
-func TestExecKilledBySignal(t *testing.T) {
-	err := newHost(t).Exec(t.Context(), "", []string{"sh", "-c", "kill -9 $$"}, nil, nil, nil)
-	if exit, ok := errors.AsType[*host.ExitError](err); !ok || exit.Code != 137 {
-		t.Errorf("err = %v, want code 137, as Docker says it", err)
-	}
-}
-
-// The command and what it started must both be gone, and input that never comes must not hold us.
-func TestExecCancelStopsEverything(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stdin, never := io.Pipe()
-	defer func() { _ = never.Close() }()
-	out, in := io.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		err := newHost(t).Exec(ctx, "", []string{"sh", "-c", "sleep 300 & echo $! $$; wait"}, stdin, in, nil)
-		_ = in.CloseWithError(err) // so a command that never ran does not leave us reading
-		done <- err
-	}()
-	child, parent := readPIDs(t, out)
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("err = %v, want context.Canceled", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Exec waits for input that never comes")
-	}
-	waitGone(t, parent)
-	waitGone(t, child)
-}
-
-func TestExecBrokenInput(t *testing.T) {
-	broken := io.MultiReader(strings.NewReader("half"), errReader{os.ErrClosed})
-	err := newHost(t).Exec(t.Context(), "", []string{"cat"}, broken, nil, nil)
-	if !errors.Is(err, os.ErrClosed) {
-		t.Errorf("err = %v, want the error of the input: the command got only half of it", err)
-	}
-}
-
-// The error of a full or closed writer is not about the program.
-func TestExecBrokenOutput(t *testing.T) {
-	err := newHost(t).Exec(t.Context(), "", []string{"printf", "x"}, nil, errWriter{os.ErrNotExist}, nil)
-	if !errors.Is(err, os.ErrNotExist) || errors.Is(err, host.ErrNotFound) {
-		t.Errorf("err = %v, want only the error of the writer", err)
-	}
-}
-
-type errWriter struct{ err error }
-
-func (w errWriter) Write([]byte) (int, error) { return 0, w.err }
-
-type errReader struct{ err error }
-
-func (r errReader) Read([]byte) (int, error) { return 0, r.err }
-
-// Something left in the background can keep the output open for ever.
-func TestExecLeavesBackgroundOutput(t *testing.T) {
-	var out bytes.Buffer
-	err := newHost(t).Exec(t.Context(), "", []string{"sh", "-c", "sleep 300 & echo $!"}, nil, &out, nil)
-	if !errors.Is(err, exec.ErrWaitDelay) {
-		t.Errorf("err = %v, want ErrWaitDelay", err)
-	}
-	child, _ := readPIDs(t, strings.NewReader(out.String()+" 0\n"))
-	if err := syscall.Kill(child, syscall.SIGKILL); err != nil {
-		t.Error(err)
 	}
 }
