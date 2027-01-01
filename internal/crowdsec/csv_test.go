@@ -113,6 +113,6 @@ func FuzzDecodeStream(f *testing.F) {
 func usable(d Decision) bool {
 	_, notAddress := netip.ParseAddr(d.Value)
 	_, notNetwork := netip.ParsePrefix(d.Value)
-	return d.ID > 0 && d.Action != "" && d.Value != "" &&
+	return d.ID > 0 && d.Action != "" && (d.Value != "" || !streamed(d.Scope)) &&
 		(d.Scope != "ip" || notAddress == nil) && (d.Scope != "range" || notNetwork == nil)
 }

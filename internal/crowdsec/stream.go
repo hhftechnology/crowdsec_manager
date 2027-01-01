@@ -31,7 +31,7 @@ type Stream struct {
 //
 // CrowdSec remembers per key what it already sent. If an answer was lost halfway,
 // those changes would never come again, so any failure makes the next Pull a full one.
-// So does a removal that could not be read.
+// So does a removal in an answer of changes that could not be read.
 //
 // When CrowdSec's own database fails during an answer, it ends the list early but properly. That
 // can't be seen here, so ask for everything from time to time with a new Stream.
@@ -106,8 +106,8 @@ type streamItem struct {
 	Origin   string  `json:"origin"`
 	Scenario string  `json:"scenario"`
 	Scope    string  `json:"scope"`
-	Type     *string `json:"type"` // the only one that can be empty, which is not the same as missing
-	Value    string  `json:"value"`
+	Type     *string `json:"type"` // this and the value can be empty, which is not the same as missing
+	Value    *string `json:"value"`
 }
 
 // decodeStream reads {"new":[...],"deleted":[...]} one item at a time, so memory
@@ -144,10 +144,10 @@ func readNew(ctx context.Context, doc *jsonReader, in *intake) error {
 		}
 		return in.add(ctx, Decision{}, err)
 	}
-	if it.Type == nil {
-		return in.add(ctx, Decision{}, unknownFormat(it.ID, errors.New("type is missing")))
+	if it.Type == nil || it.Value == nil {
+		return in.add(ctx, Decision{}, unknownFormat(it.ID, errors.New("type or value is missing")))
 	}
-	d, err := newDecision(Decision{ID: it.ID, Origin: it.Origin, Scope: it.Scope, Value: it.Value, Reason: it.Scenario, Action: *it.Type}, it.Duration)
+	d, err := newDecision(Decision{ID: it.ID, Origin: it.Origin, Scope: it.Scope, Value: *it.Value, Reason: it.Scenario, Action: *it.Type}, it.Duration)
 	if err == nil && !streamed(d.Scope) {
 		err = unknownFormat(d.ID, fmt.Errorf("scope %q was not asked for", d.Scope))
 	}
@@ -163,11 +163,12 @@ func readDeleted(ctx context.Context, doc *jsonReader, in *intake) error {
 	if err == nil && it.ID <= 0 {
 		err = unknownFormat(0, errors.New("a removal without a number"))
 	}
-	if _, one := errors.AsType[*DecisionError](err); one {
-		in.lost = true
+	if bad, ok := errors.AsType[*DecisionError](err); ok {
+		in.removalUnread(ctx, bad)
+		return nil
 	}
 	if err != nil {
-		return in.add(ctx, Decision{}, err)
+		return err
 	}
 	return in.remove(ctx, it.ID)
 }

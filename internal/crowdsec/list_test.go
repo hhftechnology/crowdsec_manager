@@ -3,6 +3,7 @@ package crowdsec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -72,7 +73,7 @@ func TestDecisionsNotComplete(t *testing.T) {
 		"failed after the header":     {head + "\n", &host.ExitError{Code: 1}},
 		"host lost after some rows":   {list[:300], io.ErrUnexpectedEOF},
 		"no values":                   {head + "\n1,cscli,\"Ip:\",r,ban,,,1,1h,false,1\n", nil},
-		"country without a value":     {head + "\n1,cscli,Country:,r,ban,,,1,1h,false,1\n", nil},
+		"more rows unknown than used": {head + "\n1,cscli,Ip:192.0.2.1,r,ban,,,1,1h,false,1\n2,cscli,Ip:x,r,ban,,,1,1h,false,1\n3,cscli,Ip:y,r,ban,,,1,1h,false,1\n", nil},
 		"another form of address":     {head + "\n1,cscli,Ip:192.0.2.1:0,r,ban,,,1,1h,false,1\n", nil},
 		"every row in another format": {head + "\n1,cscli,Ip:192.0.2.1,r,ban,,,1,tomorrow,false,1\n", nil},
 	} {
@@ -86,12 +87,27 @@ func TestDecisionsNotComplete(t *testing.T) {
 }
 
 // Ended, simulated, and scopes that a profile made up: nothing of it is a ban for us, and nothing is wrong.
+// But a whole list of other scopes could also be a new name for ours, so it is reported, once.
 func TestOnlyDecisionsThatDoNotCount(t *testing.T) {
 	sink := &memSink{live: map[int64]Decision{99: {ID: 99}}}
 	rows := "1,cscli,Ip:192.0.2.1,r,ban,,,1,-1s,false,1\n2,cscli,Ip:192.0.2.1,r,ban,,,1,1h,true,1\n3,cscli,username:fred,r,ban,,,1,1h,false,1\n4,cscli,:x,r,ban,,,1,1h,false,1\n"
 	err := cscli(string(golden(t, "decisions-none.csv"))+rows, "", nil).Decisions(t.Context(), sink)
-	if err != nil || len(sink.live) != 0 || len(sink.skipped) != 0 {
+	if err != nil || len(sink.live) != 0 || !slices.Equal(sink.skipped, []string{`decision 3: none of the 2 decisions in force has a scope that we can follow, this one has "username"`}) {
 		t.Errorf("error %v, bans %v, skipped %q", err, sink.ids(), sink.skipped)
+	}
+}
+
+// The limit of 1 MB is for a row, not for the list.
+func TestLongListOfDecisions(t *testing.T) {
+	var list strings.Builder
+	list.Write(golden(t, "decisions-none.csv"))
+	const many = 20_000
+	for i := range many {
+		_, _ = fmt.Fprintf(&list, "%d,CAPI,Ip:10.0.%d.%d,crowdsecurity/http-probing,ban,,,1,24h0m0s,false,1\n", i+1, i>>8, i&255)
+	}
+	sink := &memSink{}
+	if err := cscli(list.String(), "", nil).Decisions(t.Context(), sink); err != nil || len(sink.live) != many || list.Len() < maxItem {
+		t.Errorf("%d bytes: %d bans, error %v", list.Len(), len(sink.live), err)
 	}
 }
 
