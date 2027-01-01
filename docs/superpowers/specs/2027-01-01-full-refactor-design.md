@@ -10,6 +10,8 @@ Status: draft for owner approval. Calls marked **(our call)** were made by the a
 - One manager handles several CrowdSec setups (*sites*). Read from the owner quoting the recommendation back.
 - The result is **v3**. The mobile app is fully refactored too, later in the order of work, and users must update it to use v3. No compatibility layer for old apps.
 - Selling point: **slimmest on resources, most complete on features**. Code must be systematic and easy to maintain.
+- CrowdSec is reached **only through `cscli`**, never by calling its API from outside, so the manager can't be banned.
+- Any old code, package or database may be replaced for speed and low memory with huge logs and IP lists.
 - Users can run all of CrowdSec from this UI and need no other CrowdSec web UI.
 
 ## 1. Intent
@@ -82,7 +84,7 @@ internal/
   httpapi/v1/             generated server interface + thin handlers
   core/<domain>/          decisions, alerts, allowlists, hub, scenarios, profiles,
                           notifications, history, backups, schedules, health, updates
-  crowdsec/               CrowdSec port: LAPI client, cscli runner, config files
+  crowdsec/               CrowdSec port: cscli runner, sync, config files
   host/                   Host port: docker | local | helper implementations
   proxy/                  module interface, registry, conformance tests
   proxy/{traefik,nginx,npm,npmplus,nginxui,caddy,caddyui}/
@@ -93,7 +95,7 @@ internal/
 ui/                       new YADS web app
 web/                      old web app, deleted page by page during v3 development
 ```
-Rules enforced by lint: `core` imports no Gin, Docker or proxy package; handlers contain no business logic; proxy modules never import one another; only `proxy/traefik` and `setup` may mention Traefik; no package-level mutable state; files over 400 lines or functions over 60 need a written reason; no interface without two implementations or a test fake; every blocking call takes a context; no ignored errors without a written reason.
+Rules enforced by lint: `core` imports no HTTP, Docker or proxy package; handlers contain no business logic; proxy modules never import one another; only `proxy/traefik` and `setup` may mention Traefik; no package-level mutable state; files over 400 lines or functions over 60 need a written reason; no interface without two implementations or a test fake; every blocking call takes a context; no ignored errors without a written reason.
 
 ### 4.2 Setup and proxy are separate choices
 - **Setup:** `independent`, `pangolin-tunnel` (Gerbil present), `pangolin` (no Gerbil).
@@ -117,12 +119,43 @@ type Host interface {
 ```
 Implementations: **docker** (local socket, or the existing `DOCKER_HOSTS`), **local** (same machine, no Docker), **helper** (remote). CrowdSec and the proxy may be on different hosts, which covers the split setup in #139.
 
-Decisions and alerts use CrowdSec's API where it supports the operation; everything else uses `cscli` through the Host port. Every `cscli` call goes through one typed package, checks exit status, and is tested against a real CrowdSec.
+All CrowdSec operations use `cscli` through the Host port. Every call goes through one typed package, checks exit status, and is tested against a real CrowdSec.
+
+### 4.3.1 Using `cscli` efficiently
+Measured on real CrowdSec v1.8.3 with 100,000 active decisions:
+
+| Operation | Time | `cscli` peak memory | Output |
+|---|---|---|---|
+| List everything, `-o json` | 2.3 s | 206 MB | 20.5 MB |
+| List everything, `-o raw` (CSV) | 2.3 s | 118 MB | 7.3 MB |
+| Only changes, `--since 20s -o raw` | 0.09 s | 65 MB | one row |
+| Any trivial command | 0.03 s | 65 MB | - |
+
+| Our side, reading that full list | Our peak memory |
+|---|---|
+| Load all JSON, then parse | 54 MB |
+| Stream JSON | 9 MB |
+| Stream raw CSV | 6 to 8 MB |
+
+The large cost is `cscli` producing full lists, more than Go parsing them. So the design avoids full lists first and streams second.
+
+1. **Pages never start `cscli` reads of lists.** A sync worker per site copies CrowdSec's state into our database; every screen, filter and client reads the copy. Ten open browsers cost CrowdSec the same as one.
+2. **Changes only.** Normal sync is `decisions list --since <last + overlap> -o raw` and the same for alerts, upserted by ID. Every 30 s while someone is watching, every 5 min otherwise.
+3. **Deletions need a full pass**, because `--since` doesn't show them. Locally created decisions are few, so those origins are fully compared every 5 min. The large community and blocklist sets are compared at startup, every 2 h, and on request. Our own deletions apply at once, and expiry is computed locally.
+4. **Raw first, JSON only where needed.** Use `-o raw` wherever it holds the fields. Use JSON for single items (`alerts inspect`) and small lists (hub, bouncers), decoded as a stream. One alert can hold thousands of decisions, so decoding goes item by item, not alert by alert.
+5. **Stream end to end.** Output flows from the process through a 64 KB buffer and a reused row into batched database writes. Nothing holds a full result. Stderr and single-row sizes are capped.
+6. **One queue per site.** One `cscli` at a time; user actions go ahead of syncs; identical waiting requests are merged; every call has a timeout; failures back off with jitter. Full lists never overlap.
+7. **Batch changes.** Bulk bans and blocklists go through one `decisions import` on stdin, not one process per IP.
+8. **Cache by cause.** Hub and config lists refresh after we change them or a cheap file timestamp changes, not on a timer.
+9. **Versioned parsing.** Columns are matched by header name, and captured outputs are tested per CrowdSec version. Commands that ignore `-o json`, such as `simulation status`, read its config file instead.
+
+The full comparison briefly needs about 120 MB for `cscli` on the CrowdSec side with 100k decisions. The manager checks the container's memory limit first and, if it's tight, runs it less often and says so. `cscli` itself talks to CrowdSec locally with its own credentials; the manager opens no connection to that API. It must run where CrowdSec's API server runs, which the wizard verifies.
 
 ### 4.4 The optional helper
-- The same binary and image, run as `crowdsec-manager helper`; also published as Linux amd64/arm64 binaries with a systemd unit. SQLite moves to the pure-Go driver so no C toolchain is needed **(our call)**; existing database files must open unchanged.
+- The same binary and image, run as `crowdsec-manager helper`; also published as static Linux amd64/arm64 binaries with a systemd unit.
 - It connects **out** to the manager over a secure WebSocket, so it works behind NAT, tunnels and reverse proxies.
 - Pairing: the UI shows a single-use code valid for 10 minutes. Both sides exchange Ed25519 keys and then authenticate each connection by signed challenge. TLS is required unless the user explicitly allows a private address.
+- It runs `cscli` locally on its machine and streams compact rows back.
 - It accepts a fixed list of typed operations on services and paths named in its own local config. No arbitrary commands. Terminal access is a separate opt-in on the helper.
 - Revoking a helper in the UI ends its session immediately. Versions are negotiated; a helper one minor version behind still works.
 
@@ -173,6 +206,22 @@ The existing login work (`security/api-auth`, included in `fix/release-bundle`) 
 6. Sample compose files stop publishing port 8080 to all interfaces (#132).
 
 ### 4.9 Data
+**Database: SQLite with the C driver (our call, from measurement).** One million IPs plus three million log lines, under a 40 MB Go memory setting:
+
+| | Peak memory | 1M IPs in | 3M log lines rolled up | IP lookup | Program size |
+|---|---|---|---|---|---|
+| SQLite, C driver | 27 MB | 4.3 s | 6.2 s | 9 µs | 3.9 MB |
+| SQLite, pure Go | 43 MB | 4.9 s | 7.0 s | 11 µs | 6.8 MB |
+| DuckDB, 64 MB limit | over 107 MB | 1.3 s | did not finish in 100 s* | - | 80 MB |
+
+*Row-by-row writes, which don't suit DuckDB; its program size and memory rule it out regardless.
+
+Synthetic data, one run each; the phase 1 slice repeats this with real logs. New schema: IPs as 4 or 16 bytes, repeated text stored once, strict tables, 8 MB page cache, one writer, readers in parallel.
+
+**Huge logs:** each log is read once, as a stream, resuming from a saved position. Raw lines stay in the original file and are never copied to the database. We store per-minute counts by IP, status, host and route, rolled up to hours and days, with top lists bounded so an attack can't grow them without limit. Searching raw lines scans the file on demand with a time range and a stop limit.
+
+**Upgrade:** old v2 databases are imported once into the new schema; the old files are kept untouched.
+
 Versioned, forward-only migrations with an automatic backup first. Tests upgrade real v2.4.1 databases and the last independent release's database. Rollback means restoring that backup with the previous image, and is tested.
 
 ### 4.10 Existing features that change shape (our calls)
@@ -203,7 +252,16 @@ Rule: if `cscli` or CrowdSec's local API can do it, the UI and API can too. A co
 **Honest limit.** Some features exist only in CrowdSec's hosted Console, most behind paid plans: its blocklist catalogue, custom and centralised lists, remediation sync, threat forecast, surge detection. We can't recreate those locally. Users with a plan and a Service API key can manage what that API exposes from our UI, as an optional module after v3.0 **(our call)**. Our marketing says "replaces other self-hosted CrowdSec UIs", not "replaces the Console".
 
 ### 4.13 Removed
-NATS settings are ignored with a warning, then deleted, since they do nothing today **(our call)**. Logging moves to the standard library's `slog`. Gin stays.
+NATS settings are ignored with a warning, then deleted, since they do nothing today **(our call)**. Logging moves to the standard library's `slog`.
+
+### 4.14 Technology (our calls)
+New where it measurably helps, standard library first:
+- **HTTP:** the standard `net/http` router replaces Gin and its plugins; supported by the API generator.
+- **Docker:** a small client for the few calls we use, over the socket, replaces the full Docker SDK and its dependency tree, if the phase 1 slice confirms the saving.
+- **Live updates:** server-sent events replace timers; WebSocket only for terminals and the helper.
+- **Go 1.27:** profile-guided builds, `GOMEMLIMIT` set from the container limit, iterators for streaming. The new JSON package is still experimental in 1.27, so we don't depend on it.
+- **Web:** lists of any length render only visible rows; filtering and sorting run in the database.
+- Today's program includes 57 modules. The target is under 20, tracked in CI.
 
 ## 5. Web UI on YADS
 
@@ -247,7 +305,10 @@ Measured today: 26 MB memory when idle (no Docker or CrowdSec attached, so a flo
 | Budget for v3 (our call, confirmed by the phase 1 slice) | Limit |
 |---|---|
 | Memory when idle, one site | 30 MB |
-| Memory with 100k stored decisions and the dashboard open | 80 MB |
+| Memory with 1M stored IPs, full sync running and the dashboard open | 60 MB |
+| CrowdSec commands started, nobody watching | 30 per hour per site |
+| CrowdSec commands started by opening or reading any list page | 0 |
+| Any list page from 1M IPs, server time | under 50 ms |
 | CPU when idle | under 0.5% of one core |
 | Server program, stripped | 25 MB |
 | Image, compressed | 25 MB |
@@ -343,6 +404,7 @@ Test builds (`v3-alpha`, `v3-beta`) are published from `dev` throughout.
 | "Most features" and "slimmest" pull apart | Budgets block merges; heavy parts load on demand or are optional |
 | v3.0 waits on app store review | Beta is usable on the web; submit the app during beta |
 | Nginx/NPM can't take the bouncer cleanly | Early spike; honest `needs_setup`; release doesn't depend on it |
+| `cscli` needs much memory for huge lists | Changes-only sync, rare full passes, memory check first |
 | CrowdSec output changes | One typed package, captured outputs, nightly run against new versions |
 | YADS changes or disappears | Code is copied in and versioned |
 | Helper becomes an attack route | Typed operations, local allowlist, pairing, security review |
