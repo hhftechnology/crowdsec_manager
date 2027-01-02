@@ -76,7 +76,7 @@ func TestRealAttacks(t *testing.T) {
 				<-time.After(300 * time.Millisecond) // the attacker gets ready
 				writes, failed := 0, 0
 				for began := time.Now(); writes == 0 || a.name == "plant" && time.Since(began) < 15*time.Second; writes++ {
-					if err := c.WriteFile(t.Context(), box, wanted, []byte("from manager"), 0o600); err != nil {
+					if err := c.WriteFile(t.Context(), box, wanted, []byte("from manager"), 0o600, nil); err != nil {
 						failed++
 					}
 				}
@@ -103,7 +103,7 @@ func TestRealSharedFolder(t *testing.T) {
 	}
 	<-time.After(300 * time.Millisecond) // the attacker gets ready
 	for range 3 {
-		err := c.WriteFile(t.Context(), box, wanted, []byte("from manager"), 0o640)
+		err := c.WriteFile(t.Context(), box, wanted, []byte("from manager"), 0o640, nil)
 		if !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("write: %v", err)
 		}
@@ -116,12 +116,12 @@ func TestRealSharedFolder(t *testing.T) {
 
 	// Root's file there stays writable, and so does the user's once the folder is theirs alone.
 	asRoot(t, box, "chown", "0:0", wanted)
-	if err := c.WriteFile(t.Context(), box, wanted, []byte("root's"), 0o644); err != nil {
+	if err := c.WriteFile(t.Context(), box, wanted, []byte("root's"), 0o644, nil); err != nil {
 		t.Errorf("root's file in a shared folder: %v", err)
 	}
 	asRoot(t, box, "chown", "1000:1000", wanted)
 	asRoot(t, box, "chmod", "755", "/data/conf")
-	if err := c.WriteFile(t.Context(), box, wanted, []byte("new"), 0o644); err != nil {
+	if err := c.WriteFile(t.Context(), box, wanted, []byte("new"), 0o644, nil); err != nil {
 		t.Errorf("after the right was taken away: %v", err)
 	}
 	asRoot(t, box, "cmp", "/home/key", "/etc/alpine-release")
@@ -149,7 +149,7 @@ func TestRealFixedLinks(t *testing.T) {
 					t.Fatalf("%q: %v: %s", argv, err, out)
 				}
 			}
-			if err := c.WriteFile(t.Context(), box, a.path, []byte("from manager"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+			if err := c.WriteFile(t.Context(), box, a.path, []byte("from manager"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("write: %v", err)
 			}
 			if got, err := c.ReadFile(t.Context(), box, a.path); name != "folder, new file" && !errors.Is(err, host.ErrNotAllowed) {

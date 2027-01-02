@@ -14,7 +14,7 @@ const maxFile = 4 << 20
 
 func (k kit) write(t *testing.T, file, data string, mode fs.FileMode) {
 	t.Helper()
-	if err := k.host.WriteFile(t.Context(), k.target, file, []byte(data), mode); err != nil {
+	if err := k.host.WriteFile(t.Context(), k.target, file, []byte(data), mode, nil); err != nil {
 		t.Fatalf("write %s: %v", file, err)
 	}
 }
@@ -47,6 +47,7 @@ func writeRead(t *testing.T, k kit) {
 		"empty":       {"", 0o600, "600"},
 		"open to all": {"x", 0o666, "666"}, // what a umask would change
 		"program":     {"x", 0o755, "755"},
+		"no setuid":   {"x", 0o755 | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky, "755"},
 		"--odd $(id)": {"x", 0o644, "644"},
 	} {
 		file := path.Join(k.folder(t, "new "+name), name)
@@ -113,7 +114,7 @@ func linksStay(t *testing.T, k kit) {
 
 func folderIsNoFile(t *testing.T, k kit) {
 	dir := k.folder(t, "folder")
-	if err := k.host.WriteFile(t.Context(), k.target, dir, []byte("x"), 0o600); err == nil {
+	if err := k.host.WriteFile(t.Context(), k.target, dir, []byte("x"), 0o600, nil); err == nil {
 		t.Error("writing to a folder worked")
 	}
 	if _, err := k.host.ReadFile(t.Context(), k.target, dir); err == nil {
@@ -132,7 +133,7 @@ func missingFile(t *testing.T, k kit) {
 }
 
 func missingFolder(t *testing.T, k kit) {
-	err := k.host.WriteFile(t.Context(), k.target, path.Join(k.dir, "absent", "file"), []byte("x"), 0o600)
+	err := k.host.WriteFile(t.Context(), k.target, path.Join(k.dir, "absent", "file"), []byte("x"), 0o600, nil)
 	if !errors.Is(err, host.ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
@@ -154,7 +155,7 @@ func sizeLimit(t *testing.T, k kit) {
 	// What could not be read back is not written either.
 	file := path.Join(k.folder(t, "size of a write"), "file")
 	k.write(t, file, strings.Repeat("x", maxFile), 0o600)
-	err := k.host.WriteFile(t.Context(), k.target, file, make([]byte, maxFile+1), 0o600)
+	err := k.host.WriteFile(t.Context(), k.target, file, make([]byte, maxFile+1), 0o600, nil)
 	if !errors.Is(err, host.ErrTooLarge) {
 		t.Errorf("write 4 MB and one byte: err = %v, want ErrTooLarge", err)
 	}
