@@ -1,0 +1,15 @@
+# CrowdSec v1.8.3-8a7a1774, written by: scripts/crowdsec-lab.sh <crowdsec root> capture <this folder>
+version.txt                cscli version
+decisions-none.csv         cscli decisions list --all --limit=0 -o raw
+decisions.csv              cscli decisions list --all --limit=0 -o raw
+stream-startup.json        GET /v1/decisions/stream?dedup=false&scopes=ip,range,country,as&startup=true
+stream-delta.json          GET /v1/decisions/stream?dedup=false&scopes=ip,range,country,as
+stream-idle.json           GET /v1/decisions/stream?dedup=false&scopes=ip,range,country,as
+decisions-mixed.csv        cscli decisions list --all --limit=0 -o raw
+stream-mixed.json          GET /v1/decisions/stream?dedup=false&scopes=ip,range,country,as&startup=true
+stream-one-of-two.json     GET /v1/decisions/stream?dedup=false&scopes=ip,range,country,as
+allowlists-none.json       cscli allowlists list -o json
+allowlists.json            cscli allowlists list -o json
+allowlist-listed.txt       cscli allowlists add -- family 192.0.2.0/29
+allowlist-exists.txt       cscli allowlists create --description=x -- family (stderr)
+allowlist-missing.txt      cscli allowlists add -- nobody 192.0.2.1 (stderr)

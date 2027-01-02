@@ -1,0 +1,28 @@
+[
+  {
+    "created_at": "2027-01-01T20:52:16.531Z",
+    "description": "Home and family",
+    "items": [
+      {
+        "created_at": "2027-01-01T20:52:16.641Z",
+        "description": "Home",
+        "expiration": "0001-01-01T00:00:00.000Z",
+        "value": "192.0.2.0/29"
+      },
+      {
+        "created_at": "2027-01-01T20:52:16.642Z",
+        "description": "Home",
+        "expiration": "0001-01-01T00:00:00.000Z",
+        "value": "198.51.100.7"
+      }
+    ],
+    "name": "family",
+    "updated_at": "2027-01-01T20:52:16.642Z"
+  },
+  {
+    "created_at": "2027-01-01T20:52:16.590Z",
+    "items": [],
+    "name": "empty",
+    "updated_at": "2027-01-01T20:52:16.590Z"
+  }
+]

@@ -1,0 +1,109 @@
+package docker
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/hhftechnology/crowdsec-manager/internal/host"
+)
+
+const maxLinks = 10
+
+// place is where a path leads.
+type place struct {
+	path   string // without any link
+	owners []int  // of the links on the way
+}
+
+// allowed checks the links against the owner of the file. Who owns a link can point it anywhere, so
+// it must not choose somebody else's file for us. Root may.
+func (p place) allowed(owner int) error {
+	for _, uid := range p.owners {
+		if uid != 0 && uid != owner {
+			return fmt.Errorf("a link of user %d leads to a file that is not theirs: %w", uid, host.ErrNotAllowed)
+		}
+	}
+	return nil
+}
+
+// follow goes down a path step by step, as the system does, and notes who owns each link. Docker
+// could follow links by itself, but does not say through whose. When only the last name is missing,
+// the error wraps host.ErrNotFound and the place is where a new file belongs.
+func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
+	if !path.IsAbs(p) {
+		return place{}, fmt.Errorf("path %q does not start with /", p)
+	}
+	todo := strings.Split(p, "/")
+	// A caller has no need for it, and no host takes it. In a link it is common.
+	if slices.Contains(todo, "..") {
+		return place{}, fmt.Errorf("a path with ..: %w", host.ErrNotAllowed)
+	}
+	at := place{path: "/"}
+	for len(todo) > 0 {
+		name := todo[0]
+		todo = todo[1:]
+		next := path.Join(at.path, name) // at.path has no links, so this is right for ".." too
+		if next == at.path || name == ".." {
+			at.path = next
+			continue
+		}
+		link, err := c.isLink(ctx, b, next)
+		if errors.Is(err, host.ErrNotFound) {
+			err = fmt.Errorf("%s: %w", next, host.ErrNotFound) // Docker does not say what is missing
+		}
+		if errors.Is(err, host.ErrNotFound) && len(todo) == 0 {
+			return place{next, at.owners}, err
+		}
+		if err != nil {
+			return place{}, err
+		}
+		if !link {
+			at.path = next
+			continue
+		}
+		if len(at.owners) == maxLinks {
+			return place{}, errors.New("too many links")
+		}
+		head, _, body, err := c.get(ctx, b, next)
+		if err != nil {
+			return place{}, err
+		}
+		_ = body.Close()
+		if head.Linkname == "" {
+			return place{}, errors.New("a link changed while we followed it")
+		}
+		at.owners = append(at.owners, head.Uid)
+		if path.IsAbs(head.Linkname) {
+			at.path = "/"
+		}
+		todo = append(strings.Split(head.Linkname, "/"), todo...)
+	}
+	return at, nil
+}
+
+// isLink asks Docker what stands at a path. What is on a tmpfs Docker does not see.
+func (c *Client) isLink(ctx context.Context, b found, p string) (bool, error) {
+	res, err := c.send(ctx, request{method: http.MethodHead, path: b.call("/archive"), query: url.Values{"path": {p}}})
+	if err != nil {
+		return false, err
+	}
+	_ = res.Body.Close()
+	var stat struct{ Mode fs.FileMode }
+	raw, err := base64.StdEncoding.DecodeString(res.Header.Get("X-Docker-Container-Path-Stat"))
+	if err == nil {
+		err = json.Unmarshal(raw, &stat)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read what Docker says about a path: %w", err)
+	}
+	return stat.Mode&fs.ModeSymlink != 0, nil
+}

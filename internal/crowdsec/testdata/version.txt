@@ -1,0 +1,12 @@
+version: v1.8.3-8a7a1774
+Codename: alphaga
+BuildDate: 2026-12-08_13:07:10
+GoVersion: 1.27.4
+Platform: docker
+libre2: C++
+User-Agent: crowdsec/v1.8.3-8a7a1774-docker
+Constraint_parser: >= 1.0, <= 3.0
+Constraint_scenario: >= 1.0, <= 3.0
+Constraint_api: v1
+Constraint_acquis: >= 1.0, < 2.0
+Built-in optional components: cscli_setup, datasource_appsec, datasource_cloudwatch, datasource_docker, datasource_file, datasource_http, datasource_journalctl, datasource_k8s-audit, datasource_kafka, datasource_kinesis, datasource_kubernetes, datasource_loki, datasource_s3, datasource_syslog, datasource_victorialogs, datasource_wineventlog, db_mysql, db_postgres, db_sqlite
