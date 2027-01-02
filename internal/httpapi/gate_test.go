@@ -75,6 +75,11 @@ func TestRouteWithoutRole(t *testing.T) {
 			t.Errorf("role %q: %v", role, err)
 		}
 	}
+	// The name of an open operation on another path opens nothing.
+	d := strings.Replace(string(withRole(t, "getVersion", "none")), "operationId: getVersion\n", "operationId: signIn\n", 1)
+	if _, err := newWith([]byte(d), &Server{System: twoSites()}, testWho, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "signIn (GET /system/version) may not answer") {
+		t.Errorf("an open name on another path: %v", err)
+	}
 	// One changed word must not open a change to everyone.
 	if _, err := newWith(withRole(t, "createBan", "none"), &Server{System: twoSites()}, testWho, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("createBan opened to everyone")
@@ -121,6 +126,7 @@ func TestForeignOrigin(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		method, path, host, cookie, token, site string
+		plain                                   bool // the request came without TLS
 		origins                                 []string
 		refused                                 bool
 	}{
@@ -135,8 +141,12 @@ func TestForeignOrigin(t *testing.T) {
 		"cookie, this site, any case":         {cookie: "good", origins: []string{"https://CSM.example"}},
 		"cookie, port the scheme takes":       {cookie: "good", host: "csm.example:443", origins: []string{"https://csm.example"}},
 		"cookie, IPv6":                        {cookie: "good", host: "[2001:db8::1]", origins: []string{"https://[2001:db8::1]"}},
-		"cookie, IPv6 with a port":            {cookie: "good", host: "[::1]:8080", origins: []string{"http://[::1]:8080"}},
-		"cookie, IPv6, other address":         {cookie: "good", host: "[::1]:8080", origins: []string{"http://[::2]:8080"}, refused: true},
+		"cookie, IPv6 with a port":            {cookie: "good", host: "[::1]:8080", plain: true, origins: []string{"http://[::1]:8080"}},
+		"cookie, IPv6, other address":         {cookie: "good", host: "[::1]:8080", plain: true, origins: []string{"http://[::2]:8080"}, refused: true},
+		"old browser, http page, https here":  {cookie: "good", origins: []string{"http://csm.example"}, refused: true},
+		"old browser, https page, http here":  {cookie: "good", plain: true, origins: []string{"https://csm.example"}, refused: true},
+		"old browser, http page, http here":   {cookie: "good", plain: true, origins: []string{"http://csm.example"}},
+		"old browser, empty form, http page":  {cookie: "good", path: "/api/v1/session", origins: []string{"http://csm.example"}, refused: true},
 		"browser: same origin":                {cookie: "good", site: "same-origin", origins: []string{"https://csm.example"}},
 		"browser: http page of the same host": {cookie: "good", site: "same-site", origins: []string{"http://csm.example"}, refused: true},
 		"browser: another site":               {cookie: "good", site: "cross-site", origins: []string{"https://csm.example"}, refused: true},
@@ -164,7 +174,11 @@ func TestForeignOrigin(t *testing.T) {
 			if host == "" {
 				host = "csm.example"
 			}
-			r := httptest.NewRequestWithContext(t.Context(), method, "http://"+host+path,
+			scheme := "https://"
+			if tc.plain {
+				scheme = "http://"
+			}
+			r := httptest.NewRequestWithContext(t.Context(), method, scheme+host+path,
 				strings.NewReader(`{"value":"203.0.113.48","duration":"4h","sites":["harbor"],"name":"maya","password":"x"}`))
 			r.Header.Set("Idempotency-Key", "3f0c8f1e-6d0c-4a55-8f0e-9a4f0c6f2b11")
 			r.Header.Set("Content-Type", "application/json")

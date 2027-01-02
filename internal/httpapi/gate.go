@@ -41,7 +41,7 @@ var roleNames = map[string]Role{"none": roleNone, "viewer": Viewer, "operator": 
 // one is refused, so that one changed word can't open a route to everyone.
 //
 //nolint:gochecknoglobals // a fixed table
-var openOperations = map[string]bool{"getSetup": true, "setUp": true, "signIn": true}
+var openOperations = map[string]string{"getSetup": "GET /setup", "setUp": "POST /setup", "signIn": "POST /session"}
 
 // Person is who is asking.
 type Person struct {
@@ -133,7 +133,7 @@ func operations(description []byte) ([]operation, error) {
 				return nil, fmt.Errorf("the operation %s has no x-role in the API description", name)
 			case !ok:
 				return nil, fmt.Errorf("the operation %s has the x-role %q in the API description; it must be none, viewer, operator or admin", name, op.Role)
-			case role == roleNone && !openOperations[op.ID]:
+			case role == roleNone && openOperations[op.ID] != strings.ToUpper(method)+" "+path:
 				return nil, fmt.Errorf("the operation %s may not answer before sign-in; only getSetup, setUp and signIn may", name)
 			}
 			ops = append(ops, operation{method: strings.ToUpper(method), path: path, id: op.ID, role: role})
@@ -221,17 +221,22 @@ func fromOurPage(r *http.Request) bool {
 		_, err := r.Cookie(sessionCookie)
 		return err != nil
 	case 1:
-		return sameHost(origins[0], r.Host)
+		return sameHost(origins[0], r.Host, r.TLS != nil)
 	}
 	return false
 }
 
-// sameHost reports whether origin is a page at host, the address the request was sent to.
-func sameHost(origin, host string) bool {
+// sameHost reports whether origin is a page at host, the address the request was sent to, with the
+// scheme the request came by. Behind a proxy that ends TLS the scheme can't be known, so an old browser
+// that sends only Origin is refused there; every browser of today sends Sec-Fetch-Site.
+func sameHost(origin, host string, tls bool) bool {
 	o, err := url.Parse(origin)
 	if err != nil || (o.Scheme != "http" && o.Scheme != "https") || o.Host == "" || o.User != nil ||
 		o.Opaque != "" || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" {
 		return false // missing, "null", or not an origin at all
+	}
+	if (o.Scheme == "https") != tls {
+		return false // a page of the other scheme is another site, though the host is the same
 	}
 	// The browser leaves out the port its scheme takes by itself; the Host header may name it.
 	port := map[string]string{"http": "80", "https": "443"}[o.Scheme]
