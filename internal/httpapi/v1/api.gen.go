@@ -321,7 +321,7 @@ type SiteCapabilities struct {
 	Id   string `json:"id"`
 	Name string `json:"name"`
 
-	// Online Its bans were read in the last 26 minutes, since the manager started, and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else.
+	// Online Its bans were read in the last 38 minutes, since the manager started, and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else.
 	Online    bool                      `json:"online"`
 	Proxies   []ProxyCapabilities       `json:"proxies"`
 	ReachedBy SiteCapabilitiesReachedBy `json:"reached_by"`

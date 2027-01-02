@@ -252,7 +252,7 @@ components:
         online:
           type: boolean
           description: >
-            Its bans were read in the last 26 minutes, since the manager started, and its CrowdSec takes our key. False until the first
+            Its bans were read in the last 38 minutes, since the manager started, and its CrowdSec takes our key. False until the first
             answer after a start. An offline site is still listed with everything else.
         setup: { type: string, enum: [independent, pangolin, pangolin_tunnel, standalone] }
         reached_by: { type: string, enum: [docker, local, helper] }

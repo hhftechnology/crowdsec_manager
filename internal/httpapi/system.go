@@ -11,11 +11,11 @@ import (
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
-// offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
+// offlineAfter is how long a site may go without a noted contact before it counts as offline. A worker that
 // can only list with cscli asks 5 minutes after the last answer ended. First it may try the stream, which
-// can take 10 minutes to fail, and then the list, which may take 10 minutes too. It notes the contact when
-// the list ends: so a minute to spare.
-const offlineAfter = 26 * time.Minute
+// can take 10 minutes to fail, and another 11 when CrowdSec refused our key and a new one is made. Then the
+// list may take 10 minutes. A contact is noted at most once a minute, in whole seconds.
+const offlineAfter = 38 * time.Minute
 
 // Build says which build this is.
 type Build struct {
