@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -16,12 +17,17 @@ type Config struct {
 	Addr           string         // CSM_ADDR, default ":8080"
 	DataDir        string         // CSM_DATA, default "/data"
 	TrustedProxies []netip.Prefix // CSM_TRUSTED_PROXIES, comma separated, default none
+	Docker         string         // CSM_DOCKER, default "unix:///var/run/docker.sock"
+	// CrowdSecContainer is CSM_CROWDSEC_CONTAINER, the name of CrowdSec's container. Empty means that no
+	// CrowdSec is followed.
+	CrowdSecContainer string
+	CrowdSecURL       *url.URL // CSM_CROWDSEC_URL, default "http://<container>:8080"; nil without a container
 }
 
 // LoadConfig reads the settings from "NAME=value" pairs. An empty value counts as not set.
 func LoadConfig(environ []string) (Config, error) {
 	env := variables(environ)
-	cfg := Config{Addr: ":8080", DataDir: "/data"}
+	cfg := Config{Addr: ":8080", DataDir: "/data", Docker: "unix:///var/run/docker.sock"}
 	if v := env["CSM_ADDR"]; v != "" {
 		if err := checkAddr(v); err != nil {
 			return Config{}, fmt.Errorf("CSM_ADDR: %q is not an address to listen on, such as \":8080\": %w", v, err)
@@ -41,6 +47,9 @@ func LoadConfig(environ []string) (Config, error) {
 			return Config{}, fmt.Errorf("CSM_TRUSTED_PROXIES: %q is not an address or a range: %w", item, err)
 		}
 		cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+	}
+	if err := cfg.loadCrowdSec(env); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
