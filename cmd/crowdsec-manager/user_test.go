@@ -74,6 +74,9 @@ func TestMissingDataFolderIsMadeForThem(t *testing.T) {
 	if got := owner(t, dir); got != me() {
 		t.Fatalf("owner %v, want %v", got, me())
 	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, %v; want 0700: only the manager may read it", info.Mode().Perm(), err)
+	}
 }
 
 func TestTheirOwnDataFolderIsKept(t *testing.T) {
@@ -161,6 +164,14 @@ func TestAThreadWithCapabilitiesCounts(t *testing.T) {
 	writeTask(t, proc, "9", "1000\t1000\t1000\t1000", "100\t100\t100\t100", "100", "000001ffffffffff")
 	if err := threadsAre(proc, identity{1000, 100}); err == nil {
 		t.Fatal("a thread with capabilities passed")
+	}
+}
+
+func TestAThreadWithAmbientCapabilitiesCounts(t *testing.T) {
+	status := "Uid:\t1000\t1000\t1000\t1000\nGid:\t100\t100\t100\t100\nGroups:\t100\n" +
+		"CapPrm:\t" + noCaps + "\nCapEff:\t" + noCaps + "\nCapAmb:\t0000000000000400\n"
+	if threadIs(status, identity{1000, 100}) {
+		t.Fatal("a thread with an ambient capability passed")
 	}
 }
 
@@ -294,7 +305,7 @@ func TestBecomeUserAddsTheSocketsGroup(t *testing.T) {
 
 func TestBecomeUserLeavesGroupRootOut(t *testing.T) {
 	if me().uid != 0 {
-		t.Log("only root can give a socket to group 0; checked in the image tests too")
+		t.Log("only root can give a socket to group 0; CI runs this as a user")
 		return
 	}
 	dir := t.TempDir()
@@ -348,7 +359,7 @@ func TestADataFolderThatIsALinkStopsTheStart(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareDataDir(link, me()); err == nil || !strings.Contains(err.Error(), "is a link") {
+	if err := prepareDataDir(link, me()); err == nil || !strings.Contains(err.Error(), "link") {
 		t.Fatalf("error %v", err)
 	}
 }
@@ -364,5 +375,16 @@ func TestMissingParentsStayPassable(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o755 {
 		t.Fatalf("parent is %v, want 0755", info.Mode().Perm())
+	}
+}
+
+func TestBecomeUserSaysADataFileIsNotAFolder(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := becomeIn(t, platform.Config{DataDir: file}, []string{"PUID=1000", "PGID=100"}, identity{0, 0})
+	if err == nil || !strings.Contains(err.Error(), "not a folder") {
+		t.Fatalf("error %v", err)
 	}
 }

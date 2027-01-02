@@ -174,6 +174,25 @@ func TestDataFolderOfSomeoneElse(t *testing.T) {
 	}
 }
 
+func TestRootsFolderWithDataIsNotGivenAway(t *testing.T) {
+	data := t.TempDir() // root's, as the tests run as root
+	if err := os.WriteFile(filepath.Join(data, "notes.txt"), []byte("root's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := runToEnd(t, "-e", "PUID=1000", "-e", "PGID=1000", "-v", data+":/data")
+	for _, part := range []string{"/data", "0:0", "1000:1000"} {
+		if !strings.Contains(out, part) {
+			t.Errorf("the log does not name %s:\n%s", part, out)
+		}
+	}
+	if got := ownerOf(t, data); got != "0:0" {
+		t.Errorf("the folder now belongs to %s", got)
+	}
+	if entries, _ := os.ReadDir(data); len(entries) != 1 {
+		t.Errorf("%d files in the folder, want only notes.txt", len(entries))
+	}
+}
+
 func TestImageRefusesV2Folder(t *testing.T) {
 	data := t.TempDir()
 	if err := os.WriteFile(filepath.Join(data, "settings.db"), []byte("v2"), 0o644); err != nil {

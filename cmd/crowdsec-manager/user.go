@@ -47,8 +47,10 @@ func becomeUserWith(cfg platform.Config, environ []string, log *slog.Logger, cur
 		return nil
 	}
 	// Data of version 2 is named as such, before any talk of owners: version 2 ran as root.
-	if err := store.RefuseV2(cfg.DataDir); err != nil {
-		return err
+	if info, err := os.Lstat(cfg.DataDir); err == nil && info.IsDir() {
+		if err := store.RefuseV2(cfg.DataDir); err != nil {
+			return err
+		}
 	}
 	if err := prepareDataDir(cfg.DataDir, want); err != nil {
 		return err
@@ -144,13 +146,12 @@ func prepareDataDir(dir string, want identity) error {
 	if err := makeDataDir(dir); err != nil {
 		return err
 	}
-	// O_NOFOLLOW: a link that took the folder's place since the look above is refused too.
+	// O_NOFOLLOW: a link that took the folder's place since the look above is refused too. Linux then
+	// answers ENOTDIR, as for a file.
 	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	switch {
-	case errors.Is(err, syscall.ELOOP):
-		return fmt.Errorf("the data folder %s is a link; point CSM_DATA at the folder itself", dir)
-	case errors.Is(err, syscall.ENOTDIR):
-		return fmt.Errorf("the data folder %s is not a folder", dir)
+	case errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return fmt.Errorf("the data folder %s is not a folder, or is a link; point CSM_DATA at the folder itself", dir)
 	case err != nil:
 		return fmt.Errorf("open the data folder: %w", err)
 	}
