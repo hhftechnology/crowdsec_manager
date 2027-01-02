@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "yads": "shadcn add @yads/theme @yads/app-shell @yads/side-nav @yads/top-bar @yads/badge @yads/banner @yads/button @yads/dialog @yads/field @yads/input @yads/skeleton @yads/toast -y --overwrite && npm install --ignore-scripts tailwind-variants@^4.2.2 @fontsource/inter@^6.0.3 @fontsource-variable/geist-mono@^6.0.2",
+    "yads": "node ../scripts/yads.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "api": "npm --prefix api-types run -s make",
