@@ -19,7 +19,9 @@ import (
 )
 
 // version and commit are set by the image build with -ldflags -X main.version -X main.commit.
-var version, commit string
+var version string
+
+var commit string //nolint:gochecknoglobals // set by the linker, like version
 
 const usage = `usage: crowdsec-manager <command>
 

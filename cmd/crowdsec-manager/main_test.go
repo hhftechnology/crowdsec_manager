@@ -28,8 +28,8 @@ func TestDescribeVersion(t *testing.T) {
 	}
 	tests := []struct {
 		name, override, commit string
-		info           *debug.BuildInfo
-		want           string
+		info                   *debug.BuildInfo
+		want                   string
 	}{
 		{"from the build", "", "", built, "crowdsec-manager v3.0.1 (commit abc123)"},
 		{"set by the release", "3.1.0", "", built, "crowdsec-manager 3.1.0 (commit abc123)"},
