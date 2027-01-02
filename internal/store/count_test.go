@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -61,6 +63,27 @@ func TestTargetsInForce(t *testing.T) {
 	}
 	if _, err := db.TargetsInForce(t.Context(), 99, now); !errors.Is(err, ErrNoSite) {
 		t.Errorf("unknown site: %v", err)
+	}
+}
+
+// There is no index for bans without an address, so comparing each with all others would take minutes.
+func TestTargetsInForceWithoutAddress(t *testing.T) {
+	db := open(t, t.TempDir())
+	site, now := addSite(t, db, "harbor"), time.Now()
+	w := writer(t, db, site, true)
+	for i := range int64(20_000) {
+		b := Ban{ID: i + 1, Scope: "as", Value: strconv.FormatInt(i/2, 10), Action: "ban", Reason: "manual", Origin: "cscli", Ends: now.Add(time.Hour)}
+		if err := w.Put(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if n, err := db.TargetsInForce(ctx, site, now); n != 10_000 || err != nil {
+		t.Errorf("%d, %v", n, err)
 	}
 }
 

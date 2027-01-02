@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ const (
 
 	// tailSize must not be less than the bans of a full answer that the database stores at a time.
 	tailSize = 1000
+	// tailPart is how many of them are written at a time: the database limits the text of changes.
+	tailPart = 100
 )
 
 // sink stores one answer. CrowdSec's package calls it for each ban as it arrives.
@@ -35,6 +38,7 @@ type sink struct {
 	tail           []store.Ban // the last bans of a list that is still short; some may not be stored yet
 	believed       bool        // the answer is short, but has been for long
 	added, removed int
+	ids            int64 // sum of the numbers of added bans, to notice other ones
 	leftOutBans    int
 	firstLeftOut   error
 	broken         error // what went wrong here, and not at CrowdSec
@@ -115,6 +119,7 @@ func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 		return s.keep(&storeError{err})
 	}
 	s.added++
+	s.ids += d.ID
 	if s.full && 2*s.added < s.inForce {
 		if len(s.tail) == 2*tailSize {
 			s.tail = append(s.tail[:0], s.tail[tailSize:]...)
@@ -163,25 +168,30 @@ func (s *sink) Commit(ctx context.Context) error {
 // storeTail stores what the database would drop with a full answer that is not committed. Only
 // removals wait for a short list to be believed: its bans are in force.
 func (s *sink) storeTail(ctx context.Context) error {
-	if len(s.tail) == 0 {
-		return nil
-	}
 	_ = s.bans.Rollback()
-	changes, err := s.Store.WriteBans(ctx, s.Site.ID, false)
-	if err != nil {
-		return &storeError{err}
-	}
-	defer func() { _ = changes.Rollback() }()
-	for _, b := range s.tail {
-		if err := changes.Put(ctx, b); err != nil {
+	for some := range slices.Chunk(s.tail, tailPart) {
+		if err := s.storeChanges(ctx, some); err != nil {
 			return &storeError{err}
 		}
 	}
-	if err := changes.Commit(ctx); err != nil {
-		return &storeError{err}
+	if s.ids != s.doubt.told { // or the same bans would be news every minute
+		s.doubt.told = s.ids
+		s.tell(Change{State: s.state, Problem: s.problem, Added: s.added})
 	}
-	s.tell(Change{State: s.state, Problem: s.problem, Added: s.added})
 	return nil
+}
+
+func (s *sink) storeChanges(ctx context.Context, bans []store.Ban) error {
+	w, err := s.Store.WriteBans(ctx, s.Site.ID, false)
+	if err != nil {
+		return err
+	}
+	for _, b := range bans {
+		if err := w.Put(ctx, b); err != nil {
+			return err
+		}
+	}
+	return w.Commit(ctx)
 }
 
 // reportBelieved notes when a short list removed many bans, and when a later one brought them back.

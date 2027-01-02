@@ -19,7 +19,8 @@ const (
 // 200. Taking that for the truth would remove bans that are in force.
 type doubt struct {
 	since   time.Time
-	emptied bool // a short list was believed, and no later one brought many bans back
+	told    int64 // which bans of short lists were told, see sink.ids
+	emptied bool  // a short list was believed, and no later one brought many bans back
 }
 
 // believe refuses an answer that is empty or less than half as long as what we hold, until answers
@@ -30,7 +31,7 @@ func (d *doubt) believe(bans, inForce int, now time.Time) (although bool, err er
 		return false, nil
 	}
 	if d.since.IsZero() {
-		d.since = now
+		d.since, d.told = now, 0
 	}
 	if now.Sub(d.since) < doubtFor {
 		return false, errShort
