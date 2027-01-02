@@ -11,9 +11,11 @@ import (
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
-// offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
-// can only list with cscli asks every 5 minutes, so two lost answers and a minute to spare.
-const offlineAfter = 11 * time.Minute
+// offlineAfter is how long a site may go without a noted contact before it counts as offline. A worker that
+// can only list with cscli asks 5 minutes after the last answer ended. First it may try the stream, which
+// can take 10 minutes to fail, and another 11 when CrowdSec refused our key and a new one is made. Then the
+// list may take 10 minutes. A contact is noted at most once a minute, in whole seconds.
+const offlineAfter = 38 * time.Minute
 
 // Build says which build this is.
 type Build struct {
@@ -51,12 +53,19 @@ type System struct {
 	}
 	// State is what the ban worker of a site last told. false when it has told nothing yet.
 	State func(slug string) (banwatch.State, bool)
-	Now   func() time.Time
+	// Started is when the workers started. A contact noted before it is from an earlier run, and says
+	// nothing about now.
+	Started time.Time
+	Now     func() time.Time
 }
 
 // GetVersion says which build this is.
 func (s *System) GetVersion(context.Context, v1.GetVersionRequestObject) (v1.GetVersionResponseObject, error) {
-	return v1.GetVersion200JSONResponse{Version: s.Build.Version, Commit: s.Build.Commit, BuiltAt: s.Build.BuiltAt}, nil
+	out := v1.GetVersion200JSONResponse{Version: s.Build.Version, Commit: s.Build.Commit}
+	if !s.Build.BuiltAt.IsZero() {
+		out.BuiltAt = &s.Build.BuiltAt
+	}
+	return out, nil
 }
 
 // GetCapabilities lists every site with what it can do. A site that is offline is listed like the others.
@@ -81,10 +90,11 @@ func (s *System) GetCapabilities(ctx context.Context, _ v1.GetCapabilitiesReques
 	return out, nil
 }
 
-// online: the site answered lately, and its CrowdSec still takes our key.
+// online: the site answered since the start and lately, and its CrowdSec still takes our key.
 func (s *System) online(site store.Site) bool {
 	state, known := s.State(site.Slug)
-	if !known || state == banwatch.StateStopped || site.Seen.IsZero() {
+	// Contacts are stored in whole seconds.
+	if !known || state == banwatch.StateStopped || site.Seen.IsZero() || site.Seen.Before(s.Started.Truncate(time.Second)) {
 		return false
 	}
 	return s.Now().Sub(site.Seen) <= offlineAfter
