@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -51,12 +52,15 @@ func TestWriteFileChangedLate(t *testing.T) {
 		"a link":     {theirs(&file{link: "/etc/f"}), nil},
 	} {
 		for _, owner := range []int{0, 1000} {
-			e, b := at(t, owner, "sync", c.do)
-			err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600, sumOf("old"))
-			if !errors.Is(err, host.ErrChanged) {
-				t.Errorf("%s, owner %d: %v", name, owner, err)
+			for _, old := range []string{"old", ""} { // a link and a folder have no text either
+				e, b := at(t, owner, "sync", c.do)
+				b.files["/data/f"].data = []byte(old)
+				err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600, sumOf(old))
+				if !errors.Is(err, host.ErrChanged) {
+					t.Errorf("%s, owner %d, was %q: %v", name, owner, old, err)
+				}
+				b.only(t, c.left)
 			}
-			b.only(t, c.left)
 		}
 	}
 }
@@ -86,11 +90,41 @@ func TestWriteFileGoneEarly(t *testing.T) {
 		}
 		e.ServeHTTP(w, r)
 	}))
-	err := c.WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0, sumOf("old"))
-	if !errors.Is(err, host.ErrChanged) {
-		t.Errorf("got %v", err)
+	for _, seen := range []*host.Sum{sumOf("old"), nil} {
+		e.mu.Lock()
+		b.files["/data/f"] = &file{data: []byte("old")}
+		e.mu.Unlock()
+		err := c.WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0, seen)
+		// Without seen nobody asked about changes. ErrNotFound would mean the folder.
+		if err == nil || errors.Is(err, host.ErrChanged) != (seen != nil) || errors.Is(err, host.ErrNotFound) {
+			t.Errorf("seen %v: %v", seen != nil, err)
+		}
+		b.only(t, nil)
 	}
-	b.only(t, nil)
+}
+
+// Docker says 404 for a container too. That one is missing, and its file did not change.
+func TestWriteFileContainerGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, when := range []string{"before the first look", "before the last look"} {
+			e, _ := at(t, 0, "", nil)
+			looks := 0
+			c := inMemory(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/archive") {
+					if looks++; looks == 1 && when == "before the first look" || looks == 3 {
+						e.mu.Lock()
+						delete(e.boxes, "crowdsec")
+						e.mu.Unlock()
+					}
+				}
+				e.ServeHTTP(w, r)
+			}))
+			err := c.WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600, sumOf("old"))
+			if errors.Is(err, host.ErrChanged) || !errors.Is(err, host.ErrNotFound) || !strings.Contains(err.Error(), "No such container") {
+				t.Errorf("%s: %v", when, err)
+			}
+		}
+	})
 }
 
 // Somebody makes the file in the last moment, where hard links work and where they don't.
@@ -121,6 +155,24 @@ func TestWriteFileAppears(t *testing.T) {
 			b.only(t, map[string]string{"/etc/f": want})
 		}
 	}
+}
+
+// Killed after it made the link: our file is there, so nobody may say that nothing was written.
+func TestWriteFileLinkKilled(t *testing.T) {
+	e := newEngine(t)
+	b := e.add("crowdsec", "1", nil)
+	b.run = func(p *proc) int {
+		code := e.coreutils(p)
+		if p.Cmd[0] == "ln" {
+			return 137
+		}
+		return code
+	}
+	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, new(host.Sum))
+	if err == nil || errors.Is(err, host.ErrChanged) {
+		t.Errorf("got %v", err)
+	}
+	b.only(t, map[string]string{"/etc/f": "new"})
 }
 
 // We do not know if a link that hangs was made, so the error must not promise that nothing was written.
@@ -164,16 +216,27 @@ func TestWriteFileNameBesideStays(t *testing.T) {
 	})
 }
 
-// Cancelled at the very last moment, a write still ends as cancelled and not as changed.
-func TestWriteFileCancelledBeforeMove(t *testing.T) {
+// Cancelled during the last look, when the file has changed too: the caller hears of the cancel.
+func TestWriteFileCancelledInLastLook(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var ready, met atomic.Bool
 	e, b := at(t, 0, "sync", func(files map[string]*file) {
 		files["/data/f"] = &file{data: []byte("theirs")}
-		cancel()
+		ready.Store(true)
 	})
-	err := serve(t, e).WriteFile(ctx, "crowdsec", "/data/f", []byte("new"), 0o600, sumOf("old"))
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("got %v", err)
+	c := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ready.Load() && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/archive") {
+			met.Store(true)
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		e.ServeHTTP(w, r)
+	}))
+	err := c.WriteFile(ctx, "crowdsec", "/data/f", []byte("new"), 0o600, sumOf("old"))
+	if !met.Load() || !errors.Is(err, context.Canceled) || errors.Is(err, host.ErrChanged) {
+		t.Errorf("met %v, got %v", met.Load(), err)
 	}
 	b.only(t, map[string]string{"/data/f": "theirs"})
 }

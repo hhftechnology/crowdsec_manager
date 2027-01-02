@@ -65,6 +65,10 @@ func TestOutsideOfWithin(t *testing.T) {
 			if err := c.WriteFile(t.Context(), "web", p, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("%s: write %s: %v, want ErrNotAllowed", name, p, err)
 			}
+			// Not ErrChanged, which would say something about what is there.
+			if err := c.WriteFile(t.Context(), "web", p, []byte("x"), 0o600, new(host.Sum)); !errors.Is(err, host.ErrNotAllowed) {
+				t.Errorf("%s: write %s as a new file: %v, want ErrNotAllowed", name, p, err)
+			}
 		}
 	}
 	// Not even whether a file exists may be learned.

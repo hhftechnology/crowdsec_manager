@@ -30,15 +30,15 @@ import (
 // it. A folder below a tmpfs is host.ErrNotFound.
 //
 // With seen, the file is read again when the new text is ready beside it, and the next thing we ask
-// Docker for is the move. What somebody writes between the two, usually for some milliseconds, is
-// lost. A new file gets its name by ln -T instead, which fails if the name is taken, so there nothing
-// is lost. Where that fails for another reason, as on a file system without hard links, we look and
-// move too. Owner and mode are those the file had when we began.
+// Docker for is the move. What somebody writes between the two, usually for some tens of milliseconds,
+// is lost. A new file gets its name by ln -T instead, which fails if the name is taken, so there
+// nothing is lost. Where that fails for another reason, as on a file system without hard links, we
+// look and move too. Owner and mode are those the file had when we began.
 //
-// If Docker or the container hangs for more than 5 seconds during the move, the error does not say
-// which file is there: it can be the new one. If the container, Docker or this program stops in the
-// middle, "<name>.csm-<random>" can stay beside the file, as an empty folder, an empty file or with
-// the new text.
+// If Docker or the container hangs for more than 5 seconds during the move, or something kills the
+// command, the error does not say which file is there: it can be the new one. If the container, Docker
+// or this program stops in the middle, "<name>.csm-<random>" can stay beside the file, as an empty
+// folder, an empty file or with the new text.
 //
 // What is left: Docker and the container look a path up again for every step. If a user other than
 // root may change the folder of a file that is new or root's, or a folder above it, that user can
@@ -67,12 +67,11 @@ func (c *Client) writeFile(ctx context.Context, target, p string, data []byte, m
 	if err != nil {
 		return err
 	}
-	to, err := c.follow(ctx, b, p)
-	missing := errors.Is(err, host.ErrNotFound) && to.path != ""
-	if err != nil && !missing {
+	to, missing, err := c.locate(ctx, b, p, seen)
+	if err != nil {
 		return err
 	}
-	head, err := c.newHead(ctx, b, to.path, mode, missing)
+	head, err := c.newHead(ctx, b, to.path, mode, missing, seen)
 	if err != nil {
 		return err
 	}
@@ -105,20 +104,41 @@ func (c *Client) findRunning(ctx context.Context, target string) (found, error) 
 	return b, err
 }
 
+// locate says where the file is, or where a new one belongs.
+func (c *Client) locate(ctx context.Context, b found, p string, seen *host.Sum) (to place, missing bool, err error) {
+	to, err = c.follow(ctx, b, p)
+	if !errors.Is(err, host.ErrNotFound) {
+		return to, false, err
+	}
+	if to.link && seen != nil {
+		return to, false, c.changed(ctx, b) // the name leads nowhere, but it is taken
+	}
+	if to.path == "" {
+		return to, false, err
+	}
+	return to, true, nil
+}
+
 // newHead describes the new file. Owner and group, and the mode if none is given, come from the old one.
-func (c *Client) newHead(ctx context.Context, b found, p string, mode fs.FileMode, missing bool) (*tar.Header, error) {
+func (c *Client) newHead(ctx context.Context, b found, p string, mode fs.FileMode, missing bool, seen *host.Sum) (*tar.Header, error) {
 	head := &tar.Header{Typeflag: tar.TypeReg, Mode: int64(mode.Perm()), ModTime: time.Now()}
 	if missing {
 		return head, nil
 	}
 	old, _, body, err := c.get(ctx, b, p)
-	if errors.Is(err, host.ErrNotFound) {
-		return nil, host.ErrChanged // it was there a moment ago
+	if errors.Is(err, host.ErrNotFound) { // it was there a moment ago
+		if err := c.changed(ctx, b); seen != nil || !errors.Is(err, host.ErrChanged) {
+			return nil, err
+		}
+		return nil, errors.New("the file went away while we looked at it")
 	}
 	if err != nil {
 		return nil, err
 	}
 	_ = body.Close()
+	if old.Typeflag != tar.TypeReg && seen != nil {
+		return nil, host.ErrChanged
+	}
 	if old.Typeflag != tar.TypeReg {
 		return nil, errors.New("not a file")
 	}
@@ -127,6 +147,15 @@ func (c *Client) newHead(ctx context.Context, b found, p string, mode fs.FileMod
 		head.Mode = old.Mode & int64(fs.ModePerm)
 	}
 	return head, nil
+}
+
+// changed is the error when Docker finds no file where one was seen. Docker says the same when the
+// container itself is gone. Then that is the error, because nobody changed the file.
+func (c *Client) changed(ctx context.Context, b found) error {
+	if _, err := c.inspect(ctx, b.ID); err != nil {
+		return err
+	}
+	return host.ErrChanged
 }
 
 // unchanged returns host.ErrChanged if the file at p is not the one seen names.
@@ -140,7 +169,7 @@ func (c *Client) unchanged(ctx context.Context, b found, p string, seen *host.Su
 		if isNew {
 			return nil
 		}
-		return host.ErrChanged
+		return c.changed(ctx, b)
 	}
 	if err != nil {
 		return err
@@ -222,7 +251,9 @@ func (w *write) intoPlace(ctx context.Context) (linked bool, err error) {
 	// -T: a folder that took the file's place must not swallow the new one.
 	if w.seen != nil && *w.seen == (host.Sum{}) {
 		err := w.command(late, w.user, "ln", "-T", "--", w.temp, w.path)
-		if _, failed := errors.AsType[*host.ExitError](err); !failed {
+		// A code above 128 is a command that was killed, maybe after it had made the link. Then the name
+		// would be taken by our own file, so we must not look and call that a change.
+		if exit, failed := errors.AsType[*host.ExitError](err); !failed || exit.Code > 128 {
 			return err == nil, w.refused("give the new file its name", err)
 		}
 		// The code does not say whether the name is taken or there are no links here, so we look.

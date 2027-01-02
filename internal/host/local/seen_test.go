@@ -11,24 +11,30 @@ import (
 
 // The third look at the context comes when the new file is ready beside the old one.
 func TestChangedWhileWriting(t *testing.T) {
-	old := host.Sum(sha256.Sum256([]byte("old")))
+	old, empty := host.Sum(sha256.Sum256([]byte("old"))), host.Sum(sha256.Sum256(nil))
+	folder := func(p string) error { return errors.Join(os.Remove(p), os.Mkdir(p, 0o700)) }
+	toNothing := func(p string) error { return errors.Join(os.Remove(p), os.Symlink("nowhere", p)) }
 	for name, c := range map[string]struct {
 		seen *host.Sum
 		do   func(path string) error
 		want string // empty: no file
 	}{
-		"other text": {&old, func(p string) error { return os.WriteFile(p, []byte("theirs"), 0o600) }, "theirs"},
-		"gone":       {&old, os.Remove, ""},
-		"a folder": {&old, func(p string) error {
-			return errors.Join(os.Remove(p), os.Mkdir(p, 0o700))
-		}, ""},
-		"appears": {&host.Sum{}, func(p string) error { return os.WriteFile(p, []byte("theirs"), 0o600) }, "theirs"},
+		"other text":             {&old, func(p string) error { return os.WriteFile(p, []byte("theirs"), 0o600) }, "theirs"},
+		"gone":                   {&old, os.Remove, ""},
+		"a folder":               {&old, folder, ""},
+		"a link":                 {&old, toNothing, ""},
+		"no text, then a folder": {&empty, folder, ""},
+		"no text, then a link":   {&empty, toNothing, ""},
+		"appears":                {&host.Sum{}, func(p string) error { return os.WriteFile(p, []byte("theirs"), 0o600) }, "theirs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := dir + "/file"
-			if *c.seen == old {
+			switch *c.seen {
+			case old:
 				put(t, path, "old")
+			case empty:
+				put(t, path, "")
 			}
 			ctx := &onLook{t.Context(), 3, func() {
 				if entries, err := os.ReadDir(dir); err != nil || len(entries) == 0 {

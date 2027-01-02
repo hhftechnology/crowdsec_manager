@@ -36,8 +36,9 @@ type Host interface {
 	// ReadFile, where ErrNotFound means the folder. After ErrNotDurable the new file is in place.
 	//
 	// seen is the SHA-256 of the content the caller last saw there. If the file now holds something
-	// else or is gone, nothing is written and the error is ErrChanged. The zero Sum says that there was
-	// no file, and nil writes without a look. The look comes right before the new file takes its
+	// else or is gone, or if something that is no file has its name, nothing is written and the error is
+	// ErrChanged. The zero Sum says that there was nothing of that name, not even a link that leads
+	// nowhere. nil writes without a look. The look comes right before the new file takes its
 	// place; each host says what can still happen in between.
 	//
 	// A mode without permission bits, such as 0, keeps those of the old file; a new file needs some.

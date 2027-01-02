@@ -48,6 +48,7 @@ func Run(t *testing.T, h host.Host, target, dir string) {
 		{"write over what was seen", writeWhatWasSeen},
 		{"file changed meanwhile", changedMeanwhile},
 		{"file gone meanwhile", goneMeanwhile},
+		{"no file any more", noFileAnyMore},
 		{"only one makes a new file", onlyOneMakesIt},
 		{"mode 0 keeps the mode", keepsMode},
 		{"new file needs a mode", modeForNewFile},

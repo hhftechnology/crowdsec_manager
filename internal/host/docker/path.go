@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +23,7 @@ const maxLinks = 10
 type place struct {
 	path   string // without any link
 	owners []int  // of the links on the way
+	link   bool   // the name asked for is itself a link
 }
 
 // allowed checks the links against the owner of the file. Who owns a link can point it anywhere, so
@@ -60,7 +62,8 @@ func outside(p string) error {
 }
 
 // follow finds out where a path leads. When only the last name is missing, the error wraps
-// host.ErrNotFound and the place is where a new file belongs.
+// host.ErrNotFound and the place is where a new file belongs. When
+// more is missing, the place has no path.
 func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
 	to, err := c.walk(ctx, b, p)
 	if to.path != "" && !c.inside(to.path, false) {
@@ -94,10 +97,10 @@ func (c *Client) walk(ctx context.Context, b found, p string) (place, error) {
 			err = fmt.Errorf("%s: %w", next, host.ErrNotFound) // Docker does not say what is missing
 		}
 		if errors.Is(err, host.ErrNotFound) && len(todo) == 0 {
-			return place{next, at.owners}, err
+			return place{next, at.owners, at.link}, err
 		}
 		if err != nil {
-			return place{}, err
+			return place{link: at.link}, err
 		}
 		if !link {
 			at.path = next
@@ -106,21 +109,30 @@ func (c *Client) walk(ctx context.Context, b found, p string) (place, error) {
 		if len(at.owners) == maxLinks {
 			return place{}, errors.New("too many links")
 		}
-		head, _, body, err := c.get(ctx, b, next)
+		head, err := c.readLink(ctx, b, next)
 		if err != nil {
 			return place{}, err
 		}
-		_ = body.Close()
-		if head.Linkname == "" {
-			return place{}, errors.New("a link changed while we followed it")
-		}
 		at.owners = append(at.owners, head.Uid)
+		at.link = at.link || len(todo) == 0
 		if path.IsAbs(head.Linkname) {
 			at.path = "/"
 		}
 		todo = append(strings.Split(head.Linkname, "/"), todo...)
 	}
 	return at, nil
+}
+
+func (c *Client) readLink(ctx context.Context, b found, p string) (*tar.Header, error) {
+	head, _, body, err := c.get(ctx, b, p)
+	if err != nil {
+		return nil, err
+	}
+	_ = body.Close()
+	if head.Linkname == "" {
+		return nil, errors.New("a link changed while we followed it")
+	}
+	return head, nil
 }
 
 // isLink asks Docker what stands at a path. What is on a tmpfs Docker does not see.
