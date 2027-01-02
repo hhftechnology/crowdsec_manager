@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,5 +116,62 @@ func TestAppNotBuilt(t *testing.T) {
 	h := Web(fstest.MapFS{})
 	if w := get(t, h, "GET", "/", ""); w.Code != 404 || !strings.Contains(w.Body.String(), "not built") {
 		t.Errorf("%d %q", w.Code, w.Body)
+	}
+}
+
+// broken fails to open the files named in bad, as a folder on disk can.
+type broken struct {
+	fstest.MapFS
+	bad map[string]bool
+}
+
+func (b broken) Open(name string) (fs.File, error) {
+	if b.bad[name] {
+		return nil, fs.ErrPermission
+	}
+	return b.MapFS.Open(name)
+}
+
+func TestErrorsAreNeverKept(t *testing.T) {
+	h := Web(broken{built(), map[string]bool{"assets/index-77b1e0.css": true, "assets/index-77b1e0.css.gz": true, "assets/index-4f2a9c.js.br": true}})
+	w := get(t, h, "GET", "/assets/index-77b1e0.css", "gzip")
+	if w.Code != 500 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Encoding") != "" || strings.Contains(w.Body.String(), "permission") {
+		t.Errorf("read error: %d %v %q", w.Code, w.Header(), w.Body)
+	}
+	for _, path := range []string{"/assets/index-000000.js", "/assets/index-4f2a9c.js.br"} {
+		if w := get(t, h, "GET", path, ""); w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %v", path, w.Code, w.Header())
+		}
+	}
+	// The brotli copy can't be opened, but the gzip one can: that is what the browser gets.
+	if w := get(t, h, "GET", "/assets/index-4f2a9c.js", "br, gzip"); w.Code != 200 || w.Header().Get("Content-Encoding") != "gzip" || w.Body.String() != "GZIP" {
+		t.Errorf("broken brotli copy: %d %v %q", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestStrangeEncodingsAreRefused(t *testing.T) {
+	h := Web(built())
+	for _, accept := range []string{"br;q=abc", "br;q=-1", "br;q=NaN", "br;q=2", "br;q=0.000", "*"} {
+		if w := get(t, h, "GET", "/assets/index-4f2a9c.js", accept); w.Header().Get("Content-Encoding") != "" || w.Body.String() != "console.log(1)" {
+			t.Errorf("%q: %v %q", accept, w.Header(), w.Body)
+		}
+	}
+	if w := get(t, h, "GET", "/assets/index-4f2a9c.js", "br;q=0.5"); w.Header().Get("Content-Encoding") != "br" {
+		t.Errorf("a q of 0.5 takes it: %v", w.Header())
+	}
+}
+
+func TestTypesDoNotDependOnTheMachine(t *testing.T) {
+	files := fstest.MapFS{"index.html": {Data: []byte("x")}}
+	want := map[string]string{"assets/a.woff2": "font/woff2", "assets/a.woff": "font/woff", "app.webmanifest": "application/manifest+json",
+		"favicon.svg": "image/svg+xml", "assets/a.js.map": "application/json", "favicon.ico": "image/x-icon", "robots.txt": "text/plain; charset=utf-8"}
+	for name := range want {
+		files[name] = &fstest.MapFile{Data: []byte("x")}
+	}
+	h := Web(files)
+	for name, typ := range want {
+		if got := get(t, h, "GET", "/"+name, "").Header().Get("Content-Type"); got != typ {
+			t.Errorf("%s: %q, want %q", name, got, typ)
+		}
 	}
 }
