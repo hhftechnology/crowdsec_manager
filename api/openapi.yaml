@@ -25,6 +25,72 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Version' } } } }
         default: { $ref: '#/components/responses/Problem' }
+  /setup:
+    post:
+      operationId: setUp
+      summary: Make the first admin with the code from the log. Works once; reset-admin makes a new code.
+      x-role: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, password]
+              properties:
+                code: { type: string, description: The setup code that the server wrote to its log. }
+                name: { type: string, minLength: 1 }
+                password: { type: string, minLength: 12, writeOnly: true, description: 12 characters or more. No other rule. }
+      responses:
+        '201':
+          description: The admin exists and is signed in.
+          headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '403': { description: 'setup_code: the code is wrong or from before a restart.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '409': { description: 'setup_done: an admin exists already.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /session:
+    post:
+      operationId: signIn
+      summary: Sign in with name and password. A wrong name and a wrong password answer the same.
+      x-role: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password]
+              properties:
+                name: { type: string }
+                password: { type: string, writeOnly: true }
+      responses:
+        '204':
+          description: Signed in.
+          headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
+        '401': { description: 'sign_in_failed: the name or the password is wrong.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '429':
+          description: 'Too many failures from this address or for this name. Also a right password is refused until then.'
+          headers: { Retry-After: { description: Seconds to wait., schema: { type: integer } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: signOut
+      summary: Sign out. The session ends at once.
+      x-role: viewer
+      responses:
+        '204': { description: Signed out. }
+        default: { $ref: '#/components/responses/Problem' }
+  /me:
+    get:
+      operationId: getMe
+      summary: Who is signed in, and with which role.
+      x-role: viewer
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        default: { $ref: '#/components/responses/Problem' }
   /overview:
     get:
       operationId: getOverview
@@ -128,6 +194,10 @@ components:
     Site: { name: site, in: path, required: true, schema: { type: string }, example: harbor }
     Cursor: { name: cursor, in: query, schema: { type: string } }
     IdempotencyKey: { name: Idempotency-Key, in: header, required: true, description: Sending the same key again returns the first answer., schema: { type: string, format: uuid } }
+  headers:
+    SessionCookie:
+      description: 'csm_session: HttpOnly, SameSite=Strict, Path=/, and Secure unless the request came over plain HTTP from a private address.'
+      schema: { type: string }
   responses:
     Problem: { description: 'Any error, always in this shape', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
   schemas:
@@ -138,6 +208,13 @@ components:
         code: { type: string, description: Stable. Programs may depend on it. }
         message: { type: string, description: Plain words for a person. }
         fix: { type: string, description: What to do next. }
+    Role: { type: string, enum: [viewer, operator, admin], description: Each role can do everything the one before it can. }
+    Me:
+      type: object
+      required: [name, role]
+      properties:
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
     Capability:
       type: object
       required: [state]
@@ -159,7 +236,7 @@ components:
         online:
           type: boolean
           description: >
-            Its bans were read in the last 11 minutes and its CrowdSec takes our key. False until the first
+            Its bans were read in the last 11 minutes, since the manager started, and its CrowdSec takes our key. False until the first
             answer after a start. An offline site is still listed with everything else.
         setup: { type: string, enum: [independent, pangolin, pangolin_tunnel, standalone] }
         reached_by: { type: string, enum: [docker, local, helper] }
