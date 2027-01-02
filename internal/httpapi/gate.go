@@ -1,5 +1,6 @@
-// Package httpapi turns HTTP into calls on the parts of CrowdSec Manager and back. It holds no rules of
-// its own. The routes and types come from api/openapi.yaml, and one gate checks every request.
+// Package httpapi turns HTTP into calls on the parts of CrowdSec Manager and back, and serves the web app.
+// It holds no rules of its own. The routes and types come from api/openapi.yaml, and one gate checks every
+// request.
 package httpapi
 
 import (

@@ -1,5 +1,3 @@
-// Package httpapi turns HTTP into calls on the parts of CrowdSec Manager and back, and serves the web app.
-// It holds no rules of its own.
 package httpapi
 
 import (
