@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -258,21 +259,15 @@ func serveAPI(t *testing.T, who httpapi.Who, want string, environ ...string) str
 			cancel()
 			t.Fatalf("stopped: %v: %s", err, seen.String())
 		case <-time.After(30 * time.Second):
+			go drain(logs, done) // so that the program can log while it stops
 			cancel()
 			t.Fatalf("no %q after 30 s: %s", want, seen.String())
 		}
 	}
 	var drained sync.WaitGroup
 	drained.Go(func() {
-		for {
-			select {
-			case <-logs:
-			case err := <-done:
-				if err != nil {
-					t.Errorf("stopped: %v", err)
-				}
-				return
-			}
+		if err := drain(logs, done); err != nil {
+			t.Errorf("stopped: %v", err)
 		}
 	})
 	t.Cleanup(func() {
@@ -289,14 +284,39 @@ func TestTheAPIPassesChangesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	site, err := db.AddSite(t.Context(), store.Site{Slug: "crowdsec", Name: "crowdsec", Setup: "standalone", Reach: "docker"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var heard []banwatch.Change
 	w := &banwatch.Worker{Notify: func(c banwatch.Change) { heard = append(heard, c) }}
-	if _, err := theAPI(db, []*banwatch.Worker{w}, aViewer, slog.New(slog.DiscardHandler)); err != nil {
+	h, err := theAPI(db, []*banwatch.Worker{w}, aViewer, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SawSite(t.Context(), site.ID, time.Now()); err != nil { // a contact after the start
 		t.Fatal(err)
 	}
 	c := banwatch.Change{Site: "crowdsec", State: banwatch.StateFollowing, Added: 3}
 	w.Notify(c)
 	if len(heard) != 1 || heard[0] != c {
 		t.Errorf("heard %+v", heard)
+	}
+	// The API heard it too.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", httpapi.Prefix+"/system/capabilities", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"online":true`) {
+		t.Errorf("capabilities: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// drain reads the log until the program has stopped, and returns how it stopped.
+func drain(logs records, done chan error) error {
+	for {
+		select {
+		case <-logs:
+		case err := <-done:
+			return err
+		}
 	}
 }
