@@ -321,7 +321,7 @@ type SiteCapabilities struct {
 	Id   string `json:"id"`
 	Name string `json:"name"`
 
-	// Online Its bans were read in the last 11 minutes, since the manager started, and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else.
+	// Online Its bans were read in the last 16 minutes, since the manager started, and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else.
 	Online    bool                      `json:"online"`
 	Proxies   []ProxyCapabilities       `json:"proxies"`
 	ReachedBy SiteCapabilitiesReachedBy `json:"reached_by"`
@@ -336,8 +336,8 @@ type SiteCapabilitiesSetup string
 
 // Version defines model for Version.
 type Version struct {
-	// BuiltAt When the code it was built from was committed.
-	BuiltAt time.Time `json:"built_at"`
+	// BuiltAt When the code it was built from was committed. Left out when the build does not say.
+	BuiltAt *time.Time `json:"built_at,omitempty"`
 
 	// Commit unknown when the build does not say.
 	Commit string `json:"commit"`

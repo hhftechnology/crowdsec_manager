@@ -12,9 +12,9 @@ import (
 )
 
 // offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
-// can only list with cscli asks every 5 minutes, and notes a contact at most once a minute: so one lost
-// answer, with the next try and a minute to spare.
-const offlineAfter = 11 * time.Minute
+// can only list with cscli asks 5 minutes after the last answer ended, and notes the contact when the next
+// one ends, which may take 10 minutes: so a minute to spare.
+const offlineAfter = 16 * time.Minute
 
 // Build says which build this is.
 type Build struct {
@@ -60,7 +60,11 @@ type System struct {
 
 // GetVersion says which build this is.
 func (s *System) GetVersion(context.Context, v1.GetVersionRequestObject) (v1.GetVersionResponseObject, error) {
-	return v1.GetVersion200JSONResponse{Version: s.Build.Version, Commit: s.Build.Commit, BuiltAt: s.Build.BuiltAt}, nil
+	out := v1.GetVersion200JSONResponse{Version: s.Build.Version, Commit: s.Build.Commit}
+	if !s.Build.BuiltAt.IsZero() {
+		out.BuiltAt = &s.Build.BuiltAt
+	}
+	return out, nil
 }
 
 // GetCapabilities lists every site with what it can do. A site that is offline is listed like the others.

@@ -252,7 +252,7 @@ components:
         online:
           type: boolean
           description: >
-            Its bans were read in the last 11 minutes, since the manager started, and its CrowdSec takes our key. False until the first
+            Its bans were read in the last 16 minutes, since the manager started, and its CrowdSec takes our key. False until the first
             answer after a start. An offline site is still listed with everything else.
         setup: { type: string, enum: [independent, pangolin, pangolin_tunnel, standalone] }
         reached_by: { type: string, enum: [docker, local, helper] }
@@ -266,11 +266,11 @@ components:
         features: { type: object, additionalProperties: { $ref: '#/components/schemas/Capability' } }
     Version:
       type: object
-      required: [version, commit, built_at]
+      required: [version, commit]
       properties:
         version: { type: string, examples: [3.0.0] }
         commit: { type: string, description: unknown when the build does not say. }
-        built_at: { type: string, format: date-time, description: When the code it was built from was committed. }
+        built_at: { type: string, format: date-time, description: When the code it was built from was committed. Left out when the build does not say. }
         newer: { type: string, description: Left out when there is none or the check is off. }
     Overview:
       type: object

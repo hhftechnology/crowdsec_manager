@@ -59,7 +59,8 @@ func TestWhenASiteIsOnline(t *testing.T) {
 		"following, just seen":          {banwatch.StateFollowing, true, 10 * time.Second, true, 0},
 		"fallback, lists every 5 min":   {banwatch.StateFallback, true, 9 * time.Minute, true, 0},
 		"one failure after a contact":   {banwatch.StateFull, true, 40 * time.Second, true, 0},
-		"nothing for 11 minutes":        {banwatch.StateFallback, true, 11*time.Minute + time.Second, false, 0},
+		"nothing for 16 minutes":        {banwatch.StateFallback, true, 16*time.Minute + time.Second, false, 0},
+		"a long list after the pause":   {banwatch.StateFallback, true, 15 * time.Minute, true, 0},
 		"CrowdSec refuses our key":      {banwatch.StateStopped, true, 10 * time.Second, false, 0},
 		"no worker told anything yet":   {"", false, 10 * time.Second, false, 0},
 		"never reached":                 {banwatch.StateFull, true, 0, false, 0},
@@ -108,6 +109,17 @@ func TestVersion(t *testing.T) {
 	r.Header.Set("X-Test-Role", "viewer")
 	w := send(h, r)
 	if w.Code != 200 || w.Body.String() != `{"built_at":"2027-01-02T08:00:00Z","commit":"abc123","version":"3.0.0"}`+"\n" {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestVersionWithoutBuildTime(t *testing.T) {
+	s := twoSites()
+	s.Build.BuiltAt = time.Time{}
+	h := newTest(t, &Server{System: s}, nil)
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/system/version", nil)
+	r.Header.Set("X-Test-Role", "viewer")
+	if w := send(h, r); w.Code != 200 || w.Body.String() != `{"commit":"abc123","version":"3.0.0"}`+"\n" {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
