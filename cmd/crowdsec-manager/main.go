@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/hhftechnology/crowdsec-manager/internal/helper/pair"
 	"github.com/hhftechnology/crowdsec-manager/internal/platform"
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
@@ -101,8 +102,13 @@ func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeW
 		err = errors.Join(err, sites.wait())
 	}()
 
+	key, err := pair.MakeKey(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
+	mux.Handle("GET /helper/pair", pair.NewManager(ctx, db, key, cfg.Caller, log))
 	return platform.Serve(ctx, cfg.Addr, mux, func(a net.Addr) {
 		log.Info("listening", "address", a.String())
 		// Not before: each start takes the key from a manager that already runs. One that is started
