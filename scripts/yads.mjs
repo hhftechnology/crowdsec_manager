@@ -6,7 +6,7 @@
 // The one change: a comment line that points to one of YADS's notes is left out, because the notes stay
 // behind. The manifest lists the line numbers. Such a pointer outside a comment stops the copy.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
@@ -44,13 +44,36 @@ export const files = (registry, names) => {
   return [...out].sort()
 }
 
+/** Stops when a file or a folder on its way is a link: it could bring any file of this machine along. */
+const noLinks = (from, p) => {
+  const parts = p.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    const rel = parts.slice(0, i).join('/')
+    if (lstatSync(path.join(from, rel)).isSymbolicLink()) throw new Error(`${rel} is a link in the YADS checkout; only plain files are copied`)
+  }
+}
+
+/** Where YADS came from, as written in the manifest: no user, password, token, query or fragment. */
+export const plainSource = (remote) => {
+  const scp = /^[^@/]+@([^:/]+):(.+)$/.exec(remote)
+  if (scp) return `${scp[1]}/${scp[2]}`
+  const u = new URL(remote)
+  u.username = ''
+  u.password = ''
+  u.search = ''
+  u.hash = ''
+  return u.toString()
+}
+
 /** Copies the components into ui, with YADS's licence beside them, and writes the manifest. */
 export const copy = ({ from, ui, names, source, commit }) => {
+  for (const f of ['registry.json', 'LICENSE']) noLinks(from, f)
   const registry = JSON.parse(readFileSync(path.join(from, 'registry.json'), 'utf8'))
   const list = files(registry, names)
   const hashes = {}
   const removed = {}
   for (const p of list) {
+    noLinks(from, p)
     mkdirSync(path.join(ui, path.dirname(p)), { recursive: true })
     const lines = readFileSync(path.join(from, p), 'utf8').split('\n')
     const gone = []
@@ -70,15 +93,21 @@ export const copy = ({ from, ui, names, source, commit }) => {
   return list
 }
 
-/** Every copied file that was changed or removed since, as a readable line. ui is the ui folder. */
+// Where YADS's files go. Nothing else may live there, because check-yads does not read these folders.
+const theirs = (p) => p !== 'src/components/LICENSE' && /^src\/(components\/[A-Z]|styles\/theme\.css$|lib\/(cn|focus|layers|platform|presence|viewport)\.ts$)/.test(p)
+const walk = (dir, rel = '') => !existsSync(dir) ? [] : readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(dir, e.name), `${rel}${e.name}/`) : [`${rel}${e.name}`])
+
+/** Every copied file that was changed or removed since, and every file of our own among them, as readable lines. ui is the ui folder. */
 export const verify = (ui) => {
   if (!existsSync(path.join(ui, manifest))) return []
   const { files: hashes } = JSON.parse(readFileSync(path.join(ui, manifest), 'utf8'))
-  return Object.entries(hashes).flatMap(([p, h]) => {
+  const changed = Object.entries(hashes).flatMap(([p, h]) => {
     const file = path.join(ui, p)
     if (!existsSync(file)) return [`ui/${p}: missing; copy YADS again`]
     return hash(file) === h ? [] : [`ui/${p}: changed since it was copied from YADS; copy it again instead`]
   })
+  const own = walk(path.join(ui, 'src')).map((p) => `src/${p}`).filter((p) => theirs(p) && !(p in hashes)).sort()
+  return [...changed, ...own.map((p) => `ui/${p}: not copied from YADS; put our own parts in ui/src/parts`)]
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
@@ -89,6 +118,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   }
   const git = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8' }).trim()
   if (git('status', '--porcelain')) throw new Error(`${from} has changes of its own; use a clean checkout`)
-  const list = copy({ from, ui: path.resolve(import.meta.dirname, '../ui'), names: names.length ? names : used, source: git('remote', 'get-url', 'origin'), commit: git('rev-parse', 'HEAD') })
+  const list = copy({ from, ui: path.resolve(import.meta.dirname, '../ui'), names: names.length ? names : used, source: plainSource(git('remote', 'get-url', 'origin')), commit: git('rev-parse', 'HEAD') })
   console.log(`${list.length} files copied from YADS ${git('rev-parse', '--short', 'HEAD')}`)
 }

@@ -1,10 +1,10 @@
 // Run: node --test scripts/yads.test.mjs
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { copy, files, verify } from './yads.mjs'
+import { copy, files, plainSource, verify } from './yads.mjs'
 
 const item = (name, paths, deps = []) => ({ name, files: paths.map((p) => ({ path: p })), registryDependencies: deps.map((d) => '@yads/' + d) })
 const registry = {
@@ -84,4 +84,39 @@ test('a changed or missing YADS file is found', () => {
 
 test('without a copy of YADS there is nothing to check', () => {
   assert.deepEqual(verify(mkdtempSync(path.join(os.tmpdir(), 'yads-ui-'))), [])
+})
+
+test('a link in the checkout is refused, so no file from elsewhere on the machine is copied', () => {
+  const from = checkout()
+  const secret = path.join(mkdtempSync(path.join(os.tmpdir(), 'elsewhere-')), 'key')
+  writeFileSync(secret, 'not for the product\n')
+  rmSync(path.join(from, 'src/lib/cn.ts'))
+  symlinkSync(secret, path.join(from, 'src/lib/cn.ts'))
+  const ui = mkdtempSync(path.join(os.tmpdir(), 'yads-ui-'))
+  assert.throws(() => copy({ from, ui, names: ['lib-cn'], source: 's', commit: 'c' }), /src\/lib\/cn\.ts is a link/)
+})
+
+test('a linked folder in the checkout is refused too', () => {
+  const from = checkout()
+  const elsewhere = mkdtempSync(path.join(os.tmpdir(), 'elsewhere-'))
+  writeFileSync(path.join(elsewhere, 'Icon.tsx'), '// elsewhere\n')
+  rmSync(path.join(from, 'src/components/Icon'), { recursive: true })
+  symlinkSync(elsewhere, path.join(from, 'src/components/Icon'))
+  assert.throws(() => copy({ from, ui: mkdtempSync(path.join(os.tmpdir(), 'yads-ui-')), names: ['icon'], source: 's', commit: 'c' }), /src\/components\/Icon is a link/)
+})
+
+test('the source written to the manifest holds no user, password or token', () => {
+  assert.equal(plainSource('https://x-access-token:abc123@github.com/nathan-sanders/yet-another-design-system.git'), 'https://github.com/nathan-sanders/yet-another-design-system.git')
+  assert.equal(plainSource('https://github.com/a/b?token=1#x'), 'https://github.com/a/b')
+  assert.equal(plainSource('git@github.com:a/b.git'), 'github.com/a/b.git')
+})
+
+test('a file of its own among the YADS files is found, so it cannot skip the rules', () => {
+  const from = checkout()
+  const ui = mkdtempSync(path.join(os.tmpdir(), 'yads-ui-'))
+  copy({ from, ui, names: ['button'], source: 's', commit: 'c' })
+  mkdirSync(path.join(ui, 'src/components/Mine'), { recursive: true })
+  writeFileSync(path.join(ui, 'src/components/Mine/Mine.tsx'), 'export const m = 1\n')
+  writeFileSync(path.join(ui, 'src/lib/presence.ts'), 'export const p = 1\n')
+  assert.deepEqual(verify(ui), ['ui/src/components/Mine/Mine.tsx: not copied from YADS; put our own parts in ui/src/parts', 'ui/src/lib/presence.ts: not copied from YADS; put our own parts in ui/src/parts'])
 })
