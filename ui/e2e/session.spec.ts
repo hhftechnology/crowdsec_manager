@@ -6,16 +6,25 @@ const sizes = [{ name: '1440', width: 1440, height: 900 }, { name: '360', width:
 const themes = ['light', 'dark'] as const
 
 /** No finding from axe, and a picture of the screen for the person who reviews it. */
-const look = async (page: Page, screen: string, size: (typeof sizes)[number], theme: (typeof themes)[number]) => {
+const look = async (page: Page, screen: string, size: { name: string; width: number }, theme: (typeof themes)[number]) => {
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()
   expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([])
+  // Fitts: everything that takes a press is at least 32 px tall, 44 px on a phone.
+  const least = size.width < 1024 ? 44 : 32
+  const small = await page.locator('button:visible, a[href]:visible, [role="button"]:visible').evaluateAll((els, min) => els.flatMap((el) => {
+    const own = el.getBoundingClientRect().height
+    const press = Number.parseFloat(getComputedStyle(el, '::before').height) || 0
+    return Math.max(own, press) + 0.5 < min ? [`${el.getAttribute('aria-label') ?? el.textContent?.trim()}: ${Math.round(Math.max(own, press))} px`] : []
+  }), least)
+  expect(small).toEqual([])
   await page.screenshot({ path: `test-results/pictures/${screen}-${size.name}-${theme}.png`, fullPage: true })
 }
 
-for (const size of sizes) {
+for (const size of sizes) test.describe(`${size.name} px`, () => {
+  // A phone is touched, and Chromium then answers (pointer: coarse) as a phone does.
+  test.use({ viewport: { width: size.width, height: size.height }, hasTouch: size.width < 1024, isMobile: size.width < 1024 })
   for (const theme of themes) {
     test(`set up, sign out and sign in again at ${size.name} px, ${theme}`, async ({ page }) => {
-      await page.setViewportSize({ width: size.width, height: size.height })
       await page.emulateMedia({ colorScheme: theme })
       const state = await serve(page)
 
@@ -38,6 +47,7 @@ for (const size of sizes) {
         await look(page, 'phone-menu', size, theme)
       }
       await page.getByRole('button', { name: 'Sign out' }).click()
+      await expect(page.getByRole('dialog', { name: 'Menu' })).toBeHidden()
       await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
       await look(page, 'sign-in', size, theme)
 
@@ -49,10 +59,10 @@ for (const size of sizes) {
       await page.getByLabel('Password').fill('correct horse battery')
       await page.getByRole('button', { name: 'Sign in' }).click()
       await expect(page).toHaveURL(/\/all\/home$/)
-      await expect(page.getByRole('navigation', { name: size.width < 1024 ? 'Quick' : 'Main' }).or(page.getByRole('button', { name: 'Menu' }))).toBeVisible()
+      await expect(page.getByRole('navigation', { name: size.width < 1024 ? 'Quick' : 'Main' })).toBeVisible()
     })
   }
-}
+})
 
 test('the menu closes to icons with Ctrl B, stays closed after a reload, and the site chooser opens another site', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

@@ -1,1 +1,8 @@
 @import "./styles/theme.css";
+
+/* Fitts: what takes a press is at least 32 px tall, and 44 px on touch screens, without changing how it looks. */
+@layer components {
+  .hit { position: relative; }
+  .hit::before { content: ""; position: absolute; inset: 50% 0 auto; height: max(100%, 32px); translate: 0 -50%; }
+  @media (pointer: coarse) { .hit::before { height: max(100%, 44px); } }
+}

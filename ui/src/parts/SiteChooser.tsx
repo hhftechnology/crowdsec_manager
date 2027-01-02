@@ -38,8 +38,8 @@ export function SiteChooser({ collapsed = false }: { collapsed?: boolean }) {
 
   const choice = (slug: string, name: string) =>
     site.slug === slug
-      ? <Button appearance="secondary" size="small" onClick={() => setOpen(false)} aria-label={`Current: ${name}`}>Current</Button>
-      : <Button appearance="secondary" size="small" render={<RouterLink href={pathFor(slug, path)} />} aria-label={`Open ${name}`} onClick={() => setOpen(false)}>Open</Button>
+      ? <Button className="hit" appearance="secondary" size="small" onClick={() => setOpen(false)} aria-label={`Current: ${name}`}>Current</Button>
+      : <Button className="hit" appearance="secondary" size="small" render={<RouterLink href={pathFor(slug, path)} />} aria-label={`Open ${name}`} onClick={() => setOpen(false)}>Open</Button>
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -47,8 +47,8 @@ export function SiteChooser({ collapsed = false }: { collapsed?: boolean }) {
         aria-label={label}
         title={collapsed ? label : undefined}
         className={collapsed
-          ? 'flex size-10 cursor-pointer items-center justify-center rounded-button border border-transparent text-nav-content-primary hover:bg-nav-item-background-hover'
-          : 'flex h-10 w-full cursor-pointer items-center gap-2 rounded-button border border-surface-border bg-surface-background-primary px-3 text-left'}
+          ? 'hit flex size-10 cursor-pointer items-center justify-center rounded-button border border-transparent text-nav-content-primary hover:bg-nav-item-background-hover'
+          : 'hit flex h-10 w-full cursor-pointer items-center gap-2 rounded-button border border-surface-border bg-surface-background-primary px-3 text-left'}
       >
         <Icon icon={site.slug === 'all' ? Layers : Server} />
         {collapsed ? null : <>
@@ -59,11 +59,11 @@ export function SiteChooser({ collapsed = false }: { collapsed?: boolean }) {
       <Dialog.Popup>
         <div className="flex items-center justify-between gap-2">
           <Dialog.Title>Choose a site</Dialog.Title>
-          <Dialog.Close />
+          <Dialog.Close className="hit" />
         </div>
         <Dialog.Body>
           {sites.isPending ? <Skeleton className="h-36 w-full" /> : sites.isError
-            ? <Banner type="danger" title="The list of sites did not load" action={<Button appearance="secondary" size="small" onClick={() => void sites.refetch()}>Try again</Button>}>The manager did not answer. Your sites keep running.</Banner>
+            ? <Banner type="danger" title="The list of sites did not load" action={<Button className="hit" appearance="secondary" size="small" onClick={() => void sites.refetch()}>Try again</Button>}>The manager did not answer. Your sites keep running.</Banner>
             : <ul>
                 <Row icon={Layers} name="All sites" about={`${count(sites.data.length, 'CrowdSec', 'CrowdSecs')}, ${count(sites.data.flatMap((s) => s.proxies).length, 'proxy', 'proxies')}`} end={choice('all', 'All sites')} />
                 {sites.data.map((s) => (
@@ -72,7 +72,7 @@ export function SiteChooser({ collapsed = false }: { collapsed?: boolean }) {
               </ul>}
         </Dialog.Body>
         <div className="flex justify-end">
-          <Dialog.Close render={<Button appearance="primary">Done</Button>} />
+          <Dialog.Close render={<Button className="hit" appearance="primary">Done</Button>} />
         </div>
       </Dialog.Popup>
     </Dialog>
