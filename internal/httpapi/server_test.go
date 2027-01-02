@@ -60,6 +60,11 @@ func do(t *testing.T, c *http.Client, method, url string, body io.Reader, header
 	return w.StatusCode, string(b)
 }
 
+// answersToday is what each operation answers today to a caller it lets in; the rest answer 501 not_built.
+//
+//nolint:gochecknoglobals // a fixed table
+var answersToday = map[string]int{"getVersion": 200, "getCapabilities": 200}
+
 func TestEveryRouteOverTheNetwork(t *testing.T) {
 	s, _ := realServer(t, httptest.NewServer)
 	c := s.Client()
@@ -77,22 +82,18 @@ func TestEveryRouteOverTheNetwork(t *testing.T) {
 					h["X-Test-Role"] = role
 				}
 				code, got := do(t, c, op.method, s.URL+Prefix+path, body, h)
-				have := roleNames[role]
-				switch {
-				case need == roleNone:
-					if code == 401 || code == 403 {
-						t.Errorf("%s: open route refused: %d %s", role, code, got)
-					}
-				case role == "":
-					if code != 401 {
-						t.Errorf("not signed in: %d %s", code, got)
-					}
-				case have < need:
-					if code != 403 || !strings.Contains(got, `"role"`) {
-						t.Errorf("%s below %s: %d %s", role, op.role, code, got)
-					}
-				case code == 401 || code == 403:
-					t.Errorf("%s at or above %s: %d %s", role, op.role, code, got)
+				want, wantCode := answersToday[op.id], ""
+				if want == 0 {
+					want, wantCode = 501, `"not_built"`
+				}
+				switch have := roleNames[role]; {
+				case need != roleNone && role == "":
+					want, wantCode = 401, `"sign_in"`
+				case need != roleNone && have < need:
+					want, wantCode = 403, `"role"`
+				}
+				if code != want || !strings.Contains(got, wantCode) {
+					t.Errorf("%q: %d %s, want %d %s", role, code, got, want, wantCode)
 				}
 			}
 		})
@@ -103,7 +104,7 @@ func TestUncleanPathsStillPassTheGate(t *testing.T) {
 	s, _ := realServer(t, httptest.NewServer)
 	c := s.Client() // follows redirects, as a browser does
 	for _, path := range []string{"/api/v1/./system/capabilities", "/api/v1//system/capabilities", "/api/v1/x/../system/capabilities"} {
-		if code, got := do(t, c, "GET", s.URL+path, nil, nil); code != 401 {
+		if code, got := do(t, c, "GET", s.URL+path, nil, nil); code != 401 || !strings.Contains(got, `"sign_in"`) {
 			t.Errorf("%s not signed in: %d %s", path, code, got)
 		}
 		if code, got := do(t, c, "GET", s.URL+path, nil, map[string]string{"X-Test-Role": "viewer"}); code != 200 || !strings.Contains(got, `"harbor"`) {
@@ -139,11 +140,11 @@ func TestBrowsersOverTheNetwork(t *testing.T) {
 		"http page, our own TLS":                    {secure, map[string]string{"Origin": "http://" + host(secure)}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := http.NewRequestWithContext(t.Context(), "POST", tc.s.URL+"/api/v1/session", strings.NewReader(`{"name":"maya","password":"x"}`))
+			// Signing out needs a session, so the gate asks Who for it: a refused request must not get that far.
+			r, err := http.NewRequestWithContext(t.Context(), "DELETE", tc.s.URL+"/api/v1/session", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.Header.Set("Content-Type", "application/json")
 			r.AddCookie(&http.Cookie{Name: "csm_session", Value: "viewer"})
 			for k, v := range tc.headers {
 				r.Header.Set(k, v)
@@ -154,14 +155,17 @@ func TestBrowsersOverTheNetwork(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, _ := io.ReadAll(w.Body)
+			b, err := io.ReadAll(w.Body)
 			_ = w.Body.Close()
-			got := w.StatusCode == 403 && strings.Contains(string(b), `"wrong_origin"`)
-			if got != tc.refused {
-				t.Errorf("%d %s", w.StatusCode, b)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if tc.refused && asked.Load()+askedTLS.Load() != 0 {
-				t.Error("a refused request was looked up")
+			lookups := asked.Load() + askedTLS.Load()
+			switch {
+			case tc.refused && (w.StatusCode != 403 || !strings.Contains(string(b), `"wrong_origin"`) || lookups != 0):
+				t.Errorf("refused: %d %s, %d lookups", w.StatusCode, b, lookups)
+			case !tc.refused && (w.StatusCode != 501 || !strings.Contains(string(b), `"not_built"`) || lookups != 1):
+				t.Errorf("let in: %d %s, %d lookups", w.StatusCode, b, lookups)
 			}
 			if w.Header.Get("Cache-Control") != "no-store" {
 				t.Errorf("Cache-Control %q", w.Header.Get("Cache-Control"))
@@ -179,7 +183,7 @@ func TestBodiesOverTheNetwork(t *testing.T) {
 		t.Errorf("over 1 MB: %d %.200s", code, got)
 	}
 	// Without a length, as a chunked upload.
-	if code, got := do(t, c, "POST", s.URL+"/api/v1/bans", io.MultiReader(strings.NewReader(big)), h); code != 413 {
+	if code, got := do(t, c, "POST", s.URL+"/api/v1/bans", io.MultiReader(strings.NewReader(big)), h); code != 413 || !strings.Contains(got, `"too_large"`) {
 		t.Errorf("over 1 MB, chunked: %d %.200s", code, got)
 	}
 	h["Content-Type"] = "text/plain"
@@ -204,6 +208,21 @@ func TestAnswersOverTheNetwork(t *testing.T) {
 	if code, got := do(t, c, "GET", s.URL+"/api/v1/setup", nil, nil); code != 501 || !strings.Contains(got, `"not_built"`) {
 		t.Errorf("setup before it is built: %d %s", code, got)
 	}
+	for _, role := range []string{"", "viewer"} {
+		r, err := http.NewRequestWithContext(t.Context(), "GET", s.URL+"/api/v1/system/version", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("X-Test-Role", role)
+		w, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Body.Close()
+		if w.Header.Get("Cache-Control") != "no-store" || w.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("reading as %q: %d %v", role, w.StatusCode, w.Header)
+		}
+	}
 	if code, got := do(t, c, "GET", s.URL+"/health", nil, nil); code != 200 || got != "ok" {
 		t.Errorf("what is beside the API: %d %s", code, got)
 	}
@@ -221,7 +240,7 @@ func TestInnerErrorsStayInsideOverTheNetwork(t *testing.T) {
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	code, got := do(t, s.Client(), "GET", s.URL+"/api/v1/system/version", nil, map[string]string{"X-Test-Role": "viewer"})
-	if code != 502 || strings.Contains(got, "deadline") || !strings.Contains(log.String(), "deadline") {
+	if code != 502 || !strings.Contains(got, `"crowdsec_failed"`) || strings.Contains(got, "deadline") || !strings.Contains(log.String(), "deadline") {
 		t.Errorf("%d %s / %s", code, got, log.String())
 	}
 }
