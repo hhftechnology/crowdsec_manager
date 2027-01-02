@@ -167,6 +167,8 @@ func (g gate) allow(need Role) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), personKey{}, p))
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		// The generated handlers see only a context. Sign-in needs the address and the cookie.
+		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, r))
 		g.next.ServeHTTP(w, r)
 	})
 }
@@ -291,6 +293,14 @@ func isJSON(contentType string) bool {
 }
 
 type personKey struct{}
+
+type requestKey struct{}
+
+// requestFrom is the request that the gate let through.
+func requestFrom(ctx context.Context) (*http.Request, bool) {
+	r, ok := ctx.Value(requestKey{}).(*http.Request)
+	return r, ok
+}
 
 // PersonFrom is who asked, for the handlers. false on routes that need no sign-in.
 func PersonFrom(ctx context.Context) (Person, bool) {

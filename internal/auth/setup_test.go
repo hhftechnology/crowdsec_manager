@@ -195,3 +195,23 @@ func TestNoSessionAfterAResetInBetween(t *testing.T) {
 		t.Fatal("a session was started for someone who proved nothing")
 	}
 }
+
+func TestSetupIsNeeded(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s, code := newSetup(t, db)
+	if needed, err := s.Needed(t.Context()); err != nil || !needed {
+		t.Fatalf("before the first admin: %t %v", needed, err)
+	}
+	if _, err := s.Use(t.Context(), code, "maya", goodPassword); err != nil {
+		t.Fatal(err)
+	}
+	if needed, _ := s.Needed(t.Context()); needed {
+		t.Fatal("needed after the admin was made")
+	}
+	if _, _, err := ResetAdmin(t.Context(), db, ""); err != nil {
+		t.Fatal(err)
+	}
+	if needed, _ := s.Needed(t.Context()); !needed {
+		t.Fatal("not needed while a reset code waits")
+	}
+}

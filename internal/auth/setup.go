@@ -102,6 +102,18 @@ func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, e
 	return admin, nil
 }
 
+// Needed tells whether a setup code works now: the code of the log, until the admin is made, or a code
+// from reset-admin, until it is used or ends.
+func (s *Setup) Needed(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	live := s.code != ""
+	s.mu.Unlock()
+	if live {
+		return true, nil
+	}
+	return s.db.AdminCodeWaits(ctx, nil, time.Now())
+}
+
 // resetWaits returns nil when code is a reset code that works, and else the error for the answer.
 func (s *Setup) resetWaits(ctx context.Context, code []byte) error {
 	now := time.Now()

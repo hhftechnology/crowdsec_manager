@@ -7,9 +7,11 @@ import (
 	v1 "github.com/hhftechnology/crowdsec-manager/internal/httpapi/v1"
 )
 
-// Server answers every operation of the description. Set System before use.
+// Server answers every operation of the description. Set System before use. Without Accounts, the
+// sign-in operations answer that they are not built.
 type Server struct {
 	*System
+	*Accounts
 	unbuilt
 }
 
@@ -41,31 +43,6 @@ func (unbuilt) AddAllowlistEntry(context.Context, v1.AddAllowlistEntryRequestObj
 
 // StreamEvents is not built yet.
 func (unbuilt) StreamEvents(context.Context, v1.StreamEventsRequestObject) (v1.StreamEventsResponseObject, error) {
-	return nil, later()
-}
-
-// GetSetup is not built yet.
-func (unbuilt) GetSetup(context.Context, v1.GetSetupRequestObject) (v1.GetSetupResponseObject, error) {
-	return nil, later()
-}
-
-// SetUp is not built yet.
-func (unbuilt) SetUp(context.Context, v1.SetUpRequestObject) (v1.SetUpResponseObject, error) {
-	return nil, later()
-}
-
-// SignIn is not built yet.
-func (unbuilt) SignIn(context.Context, v1.SignInRequestObject) (v1.SignInResponseObject, error) {
-	return nil, later()
-}
-
-// SignOut is not built yet.
-func (unbuilt) SignOut(context.Context, v1.SignOutRequestObject) (v1.SignOutResponseObject, error) {
-	return nil, later()
-}
-
-// GetMe is not built yet.
-func (unbuilt) GetMe(context.Context, v1.GetMeRequestObject) (v1.GetMeResponseObject, error) {
 	return nil, later()
 }
 
