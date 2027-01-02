@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -212,4 +213,85 @@ func TestAnotherSiteCantSignOut(t *testing.T) {
 		t.Fatalf("%d", res.StatusCode)
 	}
 	b.want(b.do("GET", "/me", nil), 200, `"maya"`)
+}
+
+// program sends a token and no cookie, as a script does.
+func (m *manager) program(secret string) *browser {
+	return &browser{m: m, c: &http.Client{Transport: bearer{secret}}}
+}
+
+type bearer struct{ secret string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.secret)
+	r.Header.Del("Origin")
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+type madeToken struct {
+	Token struct {
+		ID     int64  `json:"id"`
+		Name   string `json:"name"`
+		Role   string `json:"role"`
+		MadeBy string `json:"made_by"`
+	} `json:"token"`
+	Secret string `json:"secret"`
+}
+
+func (b *browser) makeToken(name, role string) madeToken {
+	b.m.t.Helper()
+	a := b.do("POST", "/tokens", map[string]string{"name": name, "role": role})
+	b.want(a, 201, `"secret":"csm_`)
+	var t madeToken
+	if err := json.Unmarshal([]byte(a.body), &t); err != nil {
+		b.m.t.Fatal(err)
+	}
+	return t
+}
+
+func TestTokensFromMakingToDeleting(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	b.want(b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password}), 201, "")
+	grafana := b.makeToken("grafana", "viewer")
+	if grafana.Token.MadeBy != "maya" || grafana.Token.Role != "viewer" {
+		t.Fatalf("%+v", grafana.Token)
+	}
+	p := m.program(grafana.Secret)
+	p.want(p.do("GET", "/me", nil), 200, `{"name":"grafana","role":"viewer"}`)
+	p.want(p.do("GET", "/tokens", nil), 403, `"role"`)
+
+	backup := b.makeToken("backup", "admin")
+	admin := m.program(backup.Secret)
+	admin.want(admin.do("GET", "/tokens", nil), 200, `"name":"backup"`)
+	admin.want(admin.do("POST", "/tokens", map[string]string{"name": "more", "role": "viewer"}), 403, `"people_only"`)
+
+	b.want(b.do("POST", "/tokens", map[string]string{"name": "", "role": "viewer"}), 400, "")
+	b.want(b.do("POST", "/tokens", map[string]string{"name": "x", "role": "owner"}), 400, "")
+	list := b.do("GET", "/tokens?limit=1", nil)
+	b.want(list, 200, `"name":"grafana"`)
+	if strings.Contains(list.body, "csm_") || !strings.Contains(list.body, `"next":"`) {
+		t.Fatalf("a secret in the list, or no next page: %s", list.body)
+	}
+	var page struct{ Next string }
+	_ = json.Unmarshal([]byte(list.body), &page)
+	b.want(b.do("GET", "/tokens?limit=1&cursor="+page.Next, nil), 200, `"name":"backup"`)
+	b.want(b.do("GET", "/tokens?cursor=nonsense", nil), 400, `"invalid"`)
+
+	b.want(b.do("DELETE", "/tokens/"+fmt.Sprint(grafana.Token.ID), nil), 204, "")
+	p.want(p.do("GET", "/me", nil), 401, `"sign_in"`)
+	b.want(b.do("DELETE", "/tokens/"+fmt.Sprint(grafana.Token.ID), nil), 404, `"no_such_token"`)
+}
+
+func TestMyAddressAndSignOutCookie(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	b.want(b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password}), 201, "")
+	b.want(b.do("GET", "/system/my-address", nil), 200, `{"address":"127.0.0.1"}`)
+	a := b.do("DELETE", "/session", nil)
+	b.want(a, 204, "")
+	if c := a.header.Get("Set-Cookie"); !strings.Contains(c, "csm_session=;") || !strings.Contains(c, "Max-Age=0") {
+		t.Fatalf("the browser keeps the old cookie: %q", c)
+	}
 }

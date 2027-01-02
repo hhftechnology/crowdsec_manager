@@ -43,11 +43,12 @@ var roleNames = map[string]Role{"none": roleNone, "viewer": Viewer, "operator": 
 //nolint:gochecknoglobals // a fixed table
 var openOperations = map[string]string{"getSetup": "GET /setup", "setUp": "POST /setup", "signIn": "POST /session"}
 
-// Person is who is asking.
+// Person is who is asking. Token is the number of the token a program sent, and 0 for a person.
 type Person struct {
-	ID   int64
-	Name string
-	Role Role
+	ID    int64
+	Name  string
+	Role  Role
+	Token int64
 }
 
 // Who identifies the caller. false means not signed in.
