@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/hhftechnology/crowdsec-manager/internal/httpapi"
 	"github.com/hhftechnology/crowdsec-manager/internal/platform"
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
@@ -66,7 +67,7 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 		log.Error("bad settings", "error", err)
 		return 1
 	}
-	if err := serveWith(ctx, cfg, log, siteWorkers); err != nil {
+	if err := serveWith(ctx, cfg, log, siteWorkers, signedOut); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
@@ -76,7 +77,7 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 
 // serveWith runs until ctx ends. What needs something else stops before it: first the web server and
 // the sites, then the database.
-func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeWorkers workerMaker) (err error) {
+func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeWorkers workerMaker, who httpapi.Who) (err error) {
 	db, err := store.Open(ctx, cfg.DataDir)
 	if err != nil {
 		return err
@@ -93,8 +94,13 @@ func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeW
 		err = errors.Join(err, sites.wait())
 	}()
 
+	api, err := theAPI(db, workers, who, log)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
+	mux.Handle(httpapi.Prefix+"/", api)
 	return platform.Serve(ctx, cfg.Addr, mux, func(a net.Addr) {
 		log.Info("listening", "address", a.String())
 		// Not before: each start takes the key from a manager that already runs. One that is started

@@ -390,7 +390,7 @@ func TestSitesStopBeforeTheDatabaseCloses(t *testing.T) {
 		}}}, nil
 	}
 	cfg := platform.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir()}
-	if err := serveWith(ctx, cfg, slog.New(slog.DiscardHandler), makeWorkers); err != nil {
+	if err := serveWith(ctx, cfg, slog.New(slog.DiscardHandler), makeWorkers, signedOut); err != nil {
 		t.Fatal(err)
 	}
 	if !finished || late != nil {
