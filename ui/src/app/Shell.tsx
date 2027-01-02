@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Ban, BookOpen, FolderGit2, Info, LayoutDashboard, type LucideIcon, Menu, MessagesSquare, Route as RouteIcon, ScrollText, Search, Settings, Shield, ShieldCheck, Siren, SunMoon } from 'lucide-react'
+import { Ban, BookOpen, FolderGit2, Info, LayoutDashboard, LogOut, type LucideIcon, Menu, MessagesSquare, Route as RouteIcon, ScrollText, Search, Settings, Shield, ShieldCheck, Siren, SunMoon } from 'lucide-react'
 import { Component, type ReactNode, Suspense, createElement, lazy, useMemo, useState } from 'react'
 import { Link as RouterLink, useLocation } from 'wouter'
 import { api } from '@/api/client'
@@ -30,9 +30,10 @@ const quick: [path: string, name: string, icon: LucideIcon][] = [['home', 'Home'
 const bar = 'flex h-14 flex-col items-center justify-center gap-0.5 text-sm'
 
 // /s/harbor/allowlists or /all/allowlists: the part before the page, and the page.
+// Without a page the site's overview opens. An address outside these two has no page.
 const split = (path: string) => {
-  const m = /^(\/s\/[^/]+|\/all)\/([^/]*)/.exec(path)
-  return { base: m?.[1] ?? '/all', page: m?.[2] || 'home' }
+  const m = /^(\/s\/[^/]+|\/all)(?:\/([^/]*))?/.exec(path)
+  return m ? { base: m[1] ?? '/all', page: m[2] || 'home' } : { base: '/all', page: '' }
 }
 
 const useVersion = () => useQuery({
@@ -53,7 +54,7 @@ class PageError extends Component<{ children: ReactNode }, { failed: boolean }> 
   static getDerivedStateFromError() { return { failed: true } }
   render() {
     if (!this.state.failed) return this.props.children
-    return <Banner type="danger" title="This page did not load" action={<Button appearance="secondary" size="small" onClick={() => location.reload()}>Try again</Button>}>Your connection to the manager may have dropped. Nothing was changed.</Banner>
+    return <Banner type="danger" title="This page did not load" action={<Button className="hit" appearance="secondary" size="small" onClick={() => location.reload()}>Try again</Button>}>Your connection to the manager may have dropped. Nothing was changed.</Banner>
   }
 }
 
@@ -64,37 +65,66 @@ function Pages({ base, current, onChoose }: { base: string; current: string; onC
     if (!mine.length) return null
     return (
       <SideNav.Group key={g} label={g} startIcon={groupIcon[g]} defaultOpen={mine.some((p) => p.path === current)}>
-        {mine.map((p) => <NavItem key={p.path} selected={p.path === current} render={<RouterLink href={`${base}/${p.path}`} onClick={onChoose} />}>{p.name}</NavItem>)}
+        {mine.map((p) => <NavItem className="hit" key={p.path} selected={p.path === current} render={<RouterLink href={`${base}/${p.path}`} onClick={onChoose} />}>{p.name}</NavItem>)}
       </SideNav.Group>
     )
   })
 }
 
-function Project() {
+function Version() {
   const version = useVersion()
+  if (!version.data) return null
+  const newer = version.data.newer ? <Badge color="blue">Update ready</Badge> : undefined
+  return <NavItem className="hit" startIcon={Info} render={<span />} end={newer} aria-label={`Version ${version.data.version}${newer ? ', update ready' : ''}`}>{`Version ${version.data.version}`}</NavItem>
+}
+
+function Project() {
   return (
     <SideNav.Section header="Project">
-      {links.map(([name, icon, href]) => <NavItem key={name} startIcon={icon} render={({ children, ...props }) => <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>} aria-label={`${name} (opens in new tab)`}>{name}</NavItem>)}
-      {version.data ? <NavItem startIcon={Info} render={<span />} end={version.data.newer ? <Badge color="blue">Update ready</Badge> : undefined}>{`Version ${version.data.version}`}</NavItem> : null}
+      {links.map(([name, icon, href]) => <NavItem className="hit" key={name} startIcon={icon} render={({ children, ...props }) => <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>} aria-label={`${name} (opens in new tab)`}>{name}</NavItem>)}
+      <Version />
     </SideNav.Section>
   )
 }
 
-function Person() {
-  const now = useSession()
+/** Ends the session on the server first. Only its answer, or a 401 saying it had already ended, signs out here. */
+function useSignOut() {
+  const [failed, setFailed] = useState(false)
   const [, go] = useLocation()
-  if (now.state !== 'signed-in') return null
   const signOut = async () => {
-    await api.DELETE('/session').catch(() => undefined)
+    setFailed(false)
+    const status = await api.DELETE('/session').then((r) => r.response.status, () => 0)
+    if (status !== 204 && status !== 401) {
+      setFailed(true)
+      return
+    }
     session.signedOut()
     go('/')
   }
+  return { failed, signOut: () => void signOut() }
+}
+
+function SignOutFailed({ retry }: { retry: () => void }) {
+  return <Banner type="danger" title="Sign out did not reach the manager. You are still signed in." action={<Button className="hit" appearance="secondary" onClick={retry}>Try again</Button>} />
+}
+
+const initial = (name: string) => <span aria-hidden className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-decorative-purple-background text-xs font-semibold text-decorative-purple-foreground">{name.slice(0, 1)}</span>
+
+/** The foot of the menu: who is signed in, light or dark, and Sign out. Closed, the same as icons. */
+function Person({ closed = false, signOut }: { closed?: boolean; signOut: () => void }) {
+  const now = useSession()
+  if (now.state !== 'signed-in') return null
+  if (closed) return <>
+    <NavItem className="hit" startIcon={SunMoon} aria-label="Switch light and dark" onClick={toggleTheme} />
+    <NavItem className="hit" start={initial(now.person.name)} render={<span />}>{now.person.name}</NavItem>
+    <NavItem className="hit" startIcon={LogOut} onClick={signOut}>Sign out</NavItem>
+  </>
   return (
     <div className="flex items-center gap-2 border-t border-surface-border pt-2">
-      <span aria-hidden className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-decorative-purple-background text-xs font-semibold text-decorative-purple-foreground">{now.person.name.slice(0, 1)}</span>
+      {initial(now.person.name)}
       <span className="min-w-0 flex-1 truncate text-nav-content-primary">{now.person.name}</span>
-      <Button appearance="ghost" startIcon={SunMoon} aria-label="Switch light and dark" onClick={toggleTheme} />
-      <Button appearance="ghost" size="small" onClick={() => void signOut()}>Sign out</Button>
+      <Button className="hit" appearance="ghost" startIcon={SunMoon} aria-label="Switch light and dark" onClick={toggleTheme} />
+      <Button className="hit" appearance="ghost" onClick={signOut}>Sign out</Button>
     </div>
   )
 }
@@ -112,45 +142,47 @@ export function Shell() {
   const view = found && lazyPages.get(found.path)
   const title = found?.name ?? 'Page not found'
   const top = useMemo(() => <SiteChooser collapsed={closed} />, [closed])
+  const { failed, signOut } = useSignOut()
 
   return (
     <AppShell className="h-dvh">
-      <SideNav aria-label="Main" className="max-lg:hidden" logo={<Logo />} collapsed={closed} onCollapsedChange={toggle} top={top} bottom={closed ? undefined : <Project />} utilities={closed ? undefined : <Person />}>
+      <SideNav aria-label="Main" className="max-lg:hidden" logo={<Logo />} collapsed={closed} onCollapsedChange={toggle} top={top} bottom={closed ? <Version /> : <Project />} utilities={<Person closed={closed} signOut={signOut} />}>
         <Pages base={base} current={page} />
       </SideNav>
       <Drawer side="left" open={phone} onOpenChange={setPhone}>
         <AppShell.Page>
           <TopBar
             start={<>
-              <Drawer.Trigger render={<Button appearance="ghost" startIcon={Menu} aria-label="Menu" className="lg:hidden" />} />
+              <Drawer.Trigger render={<Button appearance="ghost" startIcon={Menu} aria-label="Menu" className="hit lg:hidden" />} />
               <Heading level={1} size="base">{title}</Heading>
             </>}
           />
           <AppShell.Content>
+            {failed ? <SignOutFailed retry={signOut} /> : null}
             {view
               ? <PageError key={page}><Suspense fallback={<Skeleton className="h-80 w-full" />}>{createElement(view)}</Suspense></PageError>
               : <div className="flex flex-col items-center gap-2 px-4 py-16 text-center">
                   <p className="max-w-96 text-content-subtle">There is no page at this address.</p>
-                  <Button appearance="secondary" render={<RouterLink href={`${base}/home`} />}>Open the overview</Button>
+                  <Button className="hit" appearance="secondary" render={<RouterLink href={`${base}/home`} />}>Open the overview</Button>
                 </div>}
           </AppShell.Content>
           <nav aria-label="Quick" className="grid shrink-0 grid-cols-5 bg-nav-background lg:hidden">
             {quick.filter(([p]) => pages.some((x) => x.path === p)).map(([p, name, icon]) => (
               <RouterLink key={p} href={`${base}/${p}`} aria-current={p === page ? 'page' : undefined} className={`${bar} ${p === page ? 'font-semibold text-nav-content-primary' : 'text-nav-content-subtle'}`}><Icon icon={icon} size="large" />{name}</RouterLink>
             ))}
-            <Drawer.Trigger className={`${bar} col-start-5 cursor-pointer text-nav-content-subtle`}><Icon icon={Menu} size="large" />More</Drawer.Trigger>
+            <Drawer.Trigger className={`hit ${bar} col-start-5 cursor-pointer text-nav-content-subtle`}><Icon icon={Menu} size="large" />More</Drawer.Trigger>
           </nav>
         </AppShell.Page>
         <Drawer.Popup label="Menu" width={248}>
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 font-bold text-content-emphasized"><Icon icon={ShieldCheck} />CrowdSec Manager</span>
-            <Drawer.Close label="Close menu" />
+            <Drawer.Close label="Close menu" className="hit" />
           </div>
           <Drawer.Body>
             <SiteChooser />
             <nav aria-label="Menu pages" className="flex flex-col gap-2 pt-3"><Pages base={base} current={page} onChoose={() => setPhone(false)} /></nav>
             <Project />
-            <Person />
+            <Person signOut={signOut} />
           </Drawer.Body>
         </Drawer.Popup>
       </Drawer>

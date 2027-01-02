@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
-import { Suspense, lazy } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Suspense, lazy, useEffect } from 'react'
 import { Redirect, useLocation } from 'wouter'
 import { api } from '@/api/client'
 import { Banner } from '@/components/Banner'
@@ -39,6 +39,11 @@ function Choose() {
   const now = useSession()
   const [path] = useLocation()
   const start = useStart(now.state === 'unknown')
+  const client = useQueryClient()
+  // What the last person saw is not kept for the next one. The start answer stays, so sign-in shows.
+  useEffect(() => {
+    if (now.state === 'signed-out') client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' })
+  }, [now.state, client])
 
   if (now.state === 'signed-in') return outside.has(path) ? <Redirect to="/all/home" replace /> : <Shell />
   const setup = start.data === 'setup' || start.data === 'reset'
@@ -51,7 +56,7 @@ function Waiting({ failed = false, retry }: { failed?: boolean; retry?: () => vo
   return (
     <Frame>
       {failed
-        ? <Banner type="danger" title="The manager did not answer" action={<Button appearance="secondary" size="small" onClick={retry}>Try again</Button>}>It may still be starting. Nothing was changed.</Banner>
+        ? <Banner type="danger" title="The manager did not answer" action={<Button className="hit" appearance="secondary" size="small" onClick={retry}>Try again</Button>}>It may still be starting. Nothing was changed.</Banner>
         : <Skeleton className="h-48 w-full" aria-label="Loading" />}
     </Frame>
   )

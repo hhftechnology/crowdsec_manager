@@ -1,6 +1,7 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test } from 'vitest'
+import { session } from '@/lib/session'
 import { renderAt, serve, sites, version } from '@/test/app'
 import { Shell } from './Shell'
 
@@ -85,8 +86,21 @@ test('the person is named at the foot of the menu, and Sign out ends the session
   const calls = serve({ 'GET /system/capabilities': { status: 200, body: { sites } }, 'GET /system/version': { status: 200, body: version }, 'DELETE /session': { status: 204 } })
   renderAt(<Shell />)
   expect(within(main()).getByText('Maya')).toBeTruthy()
-  await act(() => user.click(within(main()).getByRole('button', { name: 'Sign out' })))
-  await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/session')).toBe(true))
+  await user.click(within(main()).getByRole('button', { name: 'Sign out' }))
+  await waitFor(() => expect(session.get().state).toBe('signed-out'))
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/session'])
+})
+
+test('a sign-out that does not reach the manager keeps the person signed in, and says so', async () => {
+  const user = userEvent.setup()
+  let tries = 0
+  serve({ 'GET /system/capabilities': { status: 200, body: { sites } }, 'GET /system/version': { status: 200, body: version }, 'DELETE /session': () => (tries++ === 0 ? { status: 502, body: { code: 'unreachable', message: 'x' } } : { status: 204 }) })
+  renderAt(<Shell />)
+  await user.click(within(main()).getByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByText('Sign out did not reach the manager. You are still signed in.')).toBeTruthy()
+  expect(session.get().state).toBe('signed-in')
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(session.get().state).toBe('signed-out'))
 })
 
 test('on phones a bar at the bottom holds the pages that exist, and More opens the menu', async () => {
@@ -100,4 +114,24 @@ test('on phones a bar at the bottom holds the pages that exist, and More opens t
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Menu' })).toBeNull())
   await waitFor(() => expect(document.activeElement).toBe(more))
+})
+
+test('closed to icons, the menu still has the version, light and dark, the person and Sign out', async () => {
+  const user = userEvent.setup()
+  localStorage.setItem('csm-menu', 'closed')
+  const calls = serve({ 'GET /system/capabilities': { status: 200, body: { sites } }, 'GET /system/version': { status: 200, body: { ...version, newer: '3.0.1' } }, 'DELETE /session': { status: 204 } })
+  renderAt(<Shell />)
+  expect(await within(main()).findByLabelText('Version 3.0.0, update ready')).toBeTruthy()
+  expect(within(main()).getByRole('button', { name: 'Switch light and dark' })).toBeTruthy()
+  expect(within(main()).getByLabelText('Maya')).toBeTruthy()
+  await user.click(within(main()).getByRole('button', { name: 'Sign out' }))
+  await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true))
+})
+
+test('an address with a site and no page opens its overview, and an address outside the app says there is no page', async () => {
+  const first = renderAt(<Shell />, { path: '/s/harbor' })
+  expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeTruthy()
+  first.unmount()
+  renderAt(<Shell />, { path: '/elsewhere' })
+  expect(screen.getByRole('heading', { level: 1, name: 'Page not found' })).toBeTruthy()
 })

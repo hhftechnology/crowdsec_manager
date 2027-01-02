@@ -35,11 +35,14 @@ test('a signed-in person sees the frame, and the bare address opens the overview
 
 test('when the session ends later, sign-in is shown once', async () => {
   serve(signedIn)
-  renderAt(<App />, { path: '/all/home', person: null })
+  const { client } = renderAt(<App />, { path: '/all/home', person: null })
   await screen.findByRole('navigation', { name: 'Main' })
+  await waitFor(() => expect(client.getQueryData(['system', 'all', 'version'])).toBeTruthy())
   act(() => session.signedOut())
   expect(await screen.findByRole('heading', { level: 1, name: 'Sign in' })).toBeTruthy()
   expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull()
+  // What the last person saw is not kept for the next one.
+  expect(client.getQueryCache().getAll().filter((q) => q.queryKey[0] === 'system')).toEqual([])
 })
 
 test('when the manager does not answer, it says so and can try again', async () => {
