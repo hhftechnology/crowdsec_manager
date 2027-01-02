@@ -177,8 +177,9 @@ func TestALittleSlow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := NewHub(1000)
 		var got []Event
+		start := h.Last()
 		go send(h, 1, 1)
-		for e := range h.Follow(t.Context(), h.Last()) {
+		for e := range h.Follow(t.Context(), start) {
 			if got = append(got, e); len(got) == 1 {
 				send(h, 2, 100)
 			}
@@ -229,6 +230,32 @@ func TestFollowEnds(t *testing.T) {
 			t.Errorf("got %+v although ctx had ended", e)
 		}
 	})
+}
+
+func TestSameSequenceTwice(t *testing.T) {
+	h := NewHub(1000)
+	events := h.Follow(t.Context(), h.Last())
+	send(h, 1, 5)
+	for range 2 {
+		var got []Event
+		for e := range events {
+			if got = append(got, e); len(got) == 3 {
+				break
+			}
+		}
+		if data(got) != numbers(1, 3) {
+			t.Errorf("got %s, want the same each time", data(got))
+		}
+	}
+}
+
+func TestKeepsAtLeastOne(t *testing.T) {
+	h := NewHub(0)
+	start := h.Last()
+	send(h, 1, 1)
+	if got := data(take(t, h, start, 1)); got != "1" {
+		t.Errorf("got %s", got)
+	}
 }
 
 func TestManyAtOnce(t *testing.T) {

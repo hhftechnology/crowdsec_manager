@@ -67,12 +67,14 @@ func (h *Hub) Send(kind, site string, data any) {
 
 // Follow gives every event after the one with the id after, and waits for more until ctx ends. If some
 // of them are gone, because the break was too long, the server was restarted or the reader is too slow,
-// a Reload comes in their place. It carries the newest id, and the events after that follow.
+// a Reload comes in their place. It carries the newest id, and the events after that follow. Only
+// events that come while it runs make a reader too slow, so use one Follow for a whole connection.
 func (h *Hub) Follow(ctx context.Context, after uint64) iter.Seq[Event] {
 	return func(yield func(Event) bool) {
+		seen := after
 		missed := h.Last() // up to here it catches up, and may be further behind
 		for ctx.Err() == nil {
-			e, next := h.after(after, missed)
+			e, next := h.after(seen, missed)
 			if next != nil {
 				select {
 				case <-next:
@@ -83,7 +85,7 @@ func (h *Hub) Follow(ctx context.Context, after uint64) iter.Seq[Event] {
 			if !yield(e) {
 				return
 			}
-			after = e.ID
+			seen = e.ID
 		}
 	}
 }
