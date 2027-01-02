@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func TestNewKeyWhenCrowdSecIsSetUpAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: address, client: privateClient(), log: slog.New(slog.DiscardHandler)}
+			c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: address, client: &http.Client{Transport: privateTransport()}, log: slog.New(slog.DiscardHandler)}
 			if err := c.pull(t.Context(), nobody{}); err != nil {
 				t.Fatal(err)
 			}

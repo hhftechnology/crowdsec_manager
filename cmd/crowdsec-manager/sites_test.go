@@ -39,6 +39,8 @@ func fakeCscli(argv []string, version string) string {
 		return ""
 	case "cscli bouncers add":
 		return testKey + "\n"
+	case "cscli bouncers list":
+		return "[]"
 	case "cscli version":
 		return "version: " + version + "\n"
 	}
@@ -283,7 +285,7 @@ func TestConnectionMakesOneKey(t *testing.T) {
 				_, err := io.WriteString(stdout, fakeCscli(argv, tt.version))
 				return err
 			})
-			c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: address, client: privateClient(), log: slog.New(slog.NewTextHandler(&logs, nil))}
+			c := &connection{cscli: crowdsec.NewCscli(exec, time.Minute), address: address, client: &http.Client{Transport: privateTransport()}, log: slog.New(slog.NewTextHandler(&logs, nil))}
 			if err := c.pull(t.Context(), nobody{}); !errors.Is(err, host.ErrNotFound) {
 				t.Errorf("without a container: %v", err)
 			}

@@ -17,18 +17,23 @@ const (
 	// One limit for both would be too long for a site that hangs or too short for a million bans.
 	longestSilence = time.Minute
 	longestAnswer  = 10 * time.Minute
+
+	// tailSize must not be less than the bans of a full answer that the database stores at a time.
+	tailSize = 1000
 )
 
 // sink stores one answer. CrowdSec's package calls it for each ban as it arrives.
 type sink struct {
 	*follower
 	needAll bool // refuse an answer that holds only changes
+	newest  bool // the list leaves out all but the newest ban of an address and action, as cscli does
 	quiet   *silence
 
 	bans           *store.BanWriter
 	full, done     bool
-	inForce        int  // bans we held when a full answer began
-	believed       bool // the answer is short, but has been for long
+	inForce        int         // bans we held when a full answer began, counted like the list does
+	tail           []store.Ban // the last bans of a list that is still short; some may not be stored yet
+	believed       bool        // the answer is short, but has been for long
 	added, removed int
 	leftOutBans    int
 	firstLeftOut   error
@@ -78,8 +83,12 @@ func (s *sink) Begin(ctx context.Context, full bool) error {
 	}
 	s.full = full
 	if full {
+		count := s.Store.BansInForce
+		if s.newest {
+			count = s.Store.TargetsInForce
+		}
 		var err error
-		if s.inForce, err = s.Store.BansInForce(ctx, s.Site.ID, time.Now()); err != nil {
+		if s.inForce, err = count(ctx, s.Site.ID, time.Now()); err != nil {
 			return s.keep(&storeError{err})
 		}
 	}
@@ -96,7 +105,8 @@ func (s *sink) Begin(ctx context.Context, full bool) error {
 // writes the answer, so now is right also for the last ban of a long list.
 func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 	defer s.quiet.work()()
-	err := s.bans.Put(ctx, toBan(d, time.Now()))
+	b := toBan(d, time.Now())
+	err := s.bans.Put(ctx, b)
 	if errors.Is(err, store.ErrBadBan) {
 		s.leaveOut(err)
 		return nil
@@ -105,6 +115,12 @@ func (s *sink) Upsert(ctx context.Context, d crowdsec.Decision) error {
 		return s.keep(&storeError{err})
 	}
 	s.added++
+	if s.full && 2*s.added < s.inForce {
+		if len(s.tail) == 2*tailSize {
+			s.tail = append(s.tail[:0], s.tail[tailSize:]...)
+		}
+		s.tail = append(s.tail, b)
+	}
 	return nil
 }
 
@@ -130,6 +146,9 @@ func (s *sink) Commit(ctx context.Context) error {
 	if s.full {
 		var err error
 		if s.believed, err = s.doubt.believe(s.added, s.inForce, time.Now()); err != nil {
+			if failed := s.storeTail(ctx); failed != nil {
+				err = failed
+			}
 			return s.keep(err)
 		}
 	}
@@ -138,6 +157,30 @@ func (s *sink) Commit(ctx context.Context) error {
 	}
 	s.done = true
 	s.reportBelieved()
+	return nil
+}
+
+// storeTail stores what the database would drop with a full answer that is not committed. Only
+// removals wait for a short list to be believed: its bans are in force.
+func (s *sink) storeTail(ctx context.Context) error {
+	if len(s.tail) == 0 {
+		return nil
+	}
+	_ = s.bans.Rollback()
+	changes, err := s.Store.WriteBans(ctx, s.Site.ID, false)
+	if err != nil {
+		return &storeError{err}
+	}
+	defer func() { _ = changes.Rollback() }()
+	for _, b := range s.tail {
+		if err := changes.Put(ctx, b); err != nil {
+			return &storeError{err}
+		}
+	}
+	if err := changes.Commit(ctx); err != nil {
+		return &storeError{err}
+	}
+	s.tell(Change{State: s.state, Problem: s.problem, Added: s.added})
 	return nil
 }
 

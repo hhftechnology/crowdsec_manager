@@ -34,6 +34,47 @@ func TestBansInForce(t *testing.T) {
 	}
 }
 
+func TestTargetsInForce(t *testing.T) {
+	db := open(t, t.TempDir())
+	harbor, cabin := addSite(t, db, "harbor"), addSite(t, db, "cabin")
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	france := Ban{Scope: "country", Value: "FR", Action: "ban", Reason: "manual", Origin: "cscli"}
+	spain, captcha := france, ipBan(1, "192.0.2.1")
+	spain.Value, captcha.Action = "ES", "captcha"
+	w := writer(t, db, harbor, true)
+	for i, b := range []Ban{ipBan(1, "192.0.2.1"), ipBan(1, "192.0.2.1"), captcha, ipBan(1, "192.0.2.2"), france, france, spain, ipBan(1, "192.0.2.9")} {
+		b.ID, b.Ends = int64(i+1), now.Add(time.Hour)
+		if i == 7 {
+			b.Ends = now
+		}
+		if err := w.Put(t.Context(), b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for site, want := range map[int64]int{harbor: 5, cabin: 0} {
+		if n, err := db.TargetsInForce(t.Context(), site, now); n != want || err != nil {
+			t.Errorf("site %d: %d, %v; want %d", site, n, err, want)
+		}
+	}
+	if _, err := db.TargetsInForce(t.Context(), 99, now); !errors.Is(err, ErrNoSite) {
+		t.Errorf("unknown site: %v", err)
+	}
+}
+
+func BenchmarkTargetsInForce1M(b *testing.B) {
+	db := open(b, b.TempDir())
+	site := addSite(b, db, "harbor")
+	write(b, db, site, true, 1_000_000)
+	for b.Loop() {
+		if _, err := db.TargetsInForce(b.Context(), site, time.Unix(0, 0)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkBansInForce1M(b *testing.B) {
 	db := open(b, b.TempDir())
 	site := addSite(b, db, "harbor")

@@ -273,7 +273,7 @@ func (f *follower) askStream(ctx context.Context) error {
 func (f *follower) askCscli(ctx context.Context) error {
 	start := time.Now()
 	everything := f.complete.IsZero() || start.Sub(f.complete) >= everythingPause
-	s := &sink{follower: f, needAll: everything}
+	s := &sink{follower: f, needAll: everything, newest: true}
 	from := f.Full
 	if !everything {
 		from = func(ctx context.Context, s crowdsec.Sink) error {

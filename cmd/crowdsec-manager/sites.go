@@ -54,14 +54,21 @@ func siteWorkers(ctx context.Context, cfg platform.Config, db *store.DB, log *sl
 	if err != nil {
 		return nil, err
 	}
-	cscli := crowdsec.NewCscli(banwatch.HearOutput(host.Target{Host: engine, Name: cfg.CrowdSecContainer}), listTimeout)
-	conn := &connection{cscli: cscli, address: cfg.CrowdSecURL, client: privateClient(), log: log.With("site", site.Slug)}
-	return []*banwatch.Worker{{
+	container := host.Target{Host: engine, Name: cfg.CrowdSecContainer}
+	return []*banwatch.Worker{newWorker(site, db, log, container, cfg.CrowdSecURL, privateTransport())}, nil
+}
+
+// newWorker connects a site's worker to CrowdSec: to its commands, and to its API at address.
+func newWorker(site store.Site, db *store.DB, log *slog.Logger, commands crowdsec.Execer, address *url.URL, api http.RoundTripper) *banwatch.Worker {
+	cscli := crowdsec.NewCscli(banwatch.HearOutput(commands), listTimeout)
+	client := &http.Client{Transport: banwatch.HearAnswers(api)} // without a limit, because the worker sets those
+	conn := &connection{cscli: cscli, address: address, client: client, log: log.With("site", site.Slug)}
+	return &banwatch.Worker{
 		Site: site, Store: db, Log: log,
 		Pull: conn.pull, Reset: conn.reset,
 		KeyGone: conn.keyGone, // without this line a refused key always stops the site
 		Full:    cscli.Decisions, Recent: cscli.RecentDecisions,
-	}}, nil
+	}
 }
 
 // siteFor returns the site of a container, and adds it the first time.
@@ -78,15 +85,15 @@ func siteFor(ctx context.Context, db *store.DB, container string) (store.Site, e
 	return db.AddSite(ctx, store.Site{Slug: container, Name: container, Setup: "standalone", Reach: "docker"})
 }
 
-// privateClient has no limit for a whole answer, because the worker sets those. It uses no proxy, also
-// when the environment names one: CrowdSec is on our own network, and a proxy would see the key.
-func privateClient() *http.Client {
-	return &http.Client{Transport: banwatch.HearAnswers(&http.Transport{
+// privateTransport uses no proxy, also when the environment names one: CrowdSec is on our own network,
+// and a proxy would see the key.
+func privateTransport() http.RoundTripper {
+	return &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: dialTimeout}).DialContext,
 		TLSHandshakeTimeout: dialTimeout,
 		MaxIdleConns:        1,
 		IdleConnTimeout:     90 * time.Second,
-	})}
+	}
 }
 
 // connection is the stream of one site, with the key it needs. Only the site's worker uses it.
