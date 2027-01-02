@@ -195,10 +195,10 @@ func TestResetAdminKeepsOthers(t *testing.T) {
 	if has, _ := db.HasAdmin(t.Context()); has {
 		t.Fatal("an admin who can't sign in counts as one")
 	}
-	if _, err := db.ClaimAdmin(t.Context(), sum("wrong"), "maya", "new", startTime()); !errors.Is(err, ErrNoCode) {
+	if _, err := db.ClaimAdmin(t.Context(), sum("wrong"), "maya", "new", startTime()); !errors.Is(err, ErrNoAdminCode) {
 		t.Fatalf("wrong code: %v", err)
 	}
-	if _, err := db.ClaimAdmin(t.Context(), sum("code"), "maya", "new", startTime().Add(2*time.Hour)); !errors.Is(err, ErrNoCode) {
+	if _, err := db.ClaimAdmin(t.Context(), sum("code"), "maya", "new", startTime().Add(2*time.Hour)); !errors.Is(err, ErrNoAdminCode) {
 		t.Fatalf("code too old: %v", err)
 	}
 	// A new code replaces the old one, and the admin may take a new name.
@@ -210,7 +210,7 @@ func TestResetAdminKeepsOthers(t *testing.T) {
 	if _, hash, _ := db.PersonByName(t.Context(), "ben"); hash != "bens" {
 		t.Fatal("ben changed")
 	}
-	if _, err := db.ClaimAdmin(t.Context(), sum("code 2"), "maya", "x", startTime()); !errors.Is(err, ErrNoCode) {
+	if _, err := db.ClaimAdmin(t.Context(), sum("code 2"), "maya", "x", startTime()); !errors.Is(err, ErrNoAdminCode) {
 		t.Fatalf("code used twice: %v", err)
 	}
 	if _, err := db.ResetAdmin(t.Context(), "ben", sum("code 3"), startTime()); !errors.Is(err, ErrNoPerson) {

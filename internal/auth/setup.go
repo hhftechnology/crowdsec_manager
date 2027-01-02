@@ -82,7 +82,7 @@ func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, e
 	case errors.Is(err, store.ErrAdminExists):
 		s.code = ""
 		return Person{}, ErrSetupDone
-	case errors.Is(err, store.ErrNoCode):
+	case errors.Is(err, store.ErrNoAdminCode):
 		return Person{}, ErrSetupCode // it ended while the password was hashed
 	case err != nil:
 		return Person{}, err

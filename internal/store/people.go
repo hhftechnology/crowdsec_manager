@@ -17,8 +17,8 @@ var (
 	ErrNameTaken = errors.New("another person already has this name")
 	// ErrNoPerson means there is no such person, or no such admin.
 	ErrNoPerson = errors.New("no such person")
-	// ErrNoCode means the reset code is wrong, was used, or ended.
-	ErrNoCode = errors.New("no such code")
+	// ErrNoAdminCode means the reset code is wrong, was used, or ended.
+	ErrNoAdminCode = errors.New("no such code")
 	// ErrNoSession means the session is unknown or ended.
 	ErrNoSession = errors.New("no such session")
 	// ErrNoToken means the token is unknown or was deleted.
@@ -116,7 +116,7 @@ func (db *DB) ClaimAdmin(ctx context.Context, code []byte, name, password string
 		} else {
 			err = tx.QueryRowContext(ctx, "SELECT person FROM admin_code WHERE hash = ? AND ends > ?", code, at.Unix()).Scan(&target)
 			if errors.Is(err, sql.ErrNoRows) {
-				err = ErrNoCode
+				err = ErrNoAdminCode
 			}
 		}
 		if err != nil {
