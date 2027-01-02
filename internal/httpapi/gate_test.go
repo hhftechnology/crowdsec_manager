@@ -97,7 +97,11 @@ func TestRouteThatNeedsNoSignIn(t *testing.T) {
 			t.Errorf("%s did not reach its handler: %d %s", path, w.Code, w.Body)
 		}
 	}
-	r := httptest.NewRequestWithContext(t.Context(), "DELETE", "/api/v1/session", nil)
+	r := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/setup", nil)
+	if w := send(h, r); w.Code != 501 {
+		t.Errorf("asking whether setup is needed did not reach its handler: %d %s", w.Code, w.Body)
+	}
+	r = httptest.NewRequestWithContext(t.Context(), "DELETE", "/api/v1/session", nil)
 	if w := send(h, r); w.Code != 401 {
 		t.Errorf("signing out without a session: %d", w.Code)
 	}

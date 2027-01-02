@@ -26,6 +26,22 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Version' } } } }
         default: { $ref: '#/components/responses/Problem' }
   /setup:
+    get:
+      operationId: getSetup
+      summary: Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else.
+      x-role: none
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needed]
+                properties:
+                  needed: { type: boolean, description: 'True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds.' }
+        default: { $ref: '#/components/responses/Problem' }
     post:
       operationId: setUp
       summary: Make the first admin with the code from the log. Works once; reset-admin makes a new code.

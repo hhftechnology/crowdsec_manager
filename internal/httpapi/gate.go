@@ -41,7 +41,7 @@ var roleNames = map[string]Role{"none": roleNone, "viewer": Viewer, "operator": 
 // one is refused, so that one changed word can't open a route to everyone.
 //
 //nolint:gochecknoglobals // a fixed table
-var openOperations = map[string]bool{"setUp": true, "signIn": true}
+var openOperations = map[string]bool{"getSetup": true, "setUp": true, "signIn": true}
 
 // Person is who is asking.
 type Person struct {
@@ -134,7 +134,7 @@ func operations(description []byte) ([]operation, error) {
 			case !ok:
 				return nil, fmt.Errorf("the operation %s has the x-role %q in the API description; it must be none, viewer, operator or admin", name, op.Role)
 			case role == roleNone && !openOperations[op.ID]:
-				return nil, fmt.Errorf("the operation %s may not answer before sign-in; only setUp and signIn may", name)
+				return nil, fmt.Errorf("the operation %s may not answer before sign-in; only getSetup, setUp and signIn may", name)
 			}
 			ops = append(ops, operation{method: strings.ToUpper(method), path: path, id: op.ID, role: role})
 		}

@@ -44,6 +44,11 @@ func (unbuilt) StreamEvents(context.Context, v1.StreamEventsRequestObject) (v1.S
 	return nil, later()
 }
 
+// GetSetup is not built yet.
+func (unbuilt) GetSetup(context.Context, v1.GetSetupRequestObject) (v1.GetSetupResponseObject, error) {
+	return nil, later()
+}
+
 // SetUp is not built yet.
 func (unbuilt) SetUp(context.Context, v1.SetUpRequestObject) (v1.SetUpResponseObject, error) {
 	return nil, later()
