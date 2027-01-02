@@ -82,10 +82,10 @@ func TestErrorsGoOverTheLine(t *testing.T) {
 		}
 		return c.Result.Err()
 	}
-	for _, want := range all {
+	for i, want := range all {
 		err := arrives(fmt.Errorf("read /etc/x: %w", want))
-		for _, other := range all {
-			if errors.Is(err, other) != (other == want) {
+		for j, other := range all {
+			if errors.Is(err, other) != (i == j) {
 				t.Errorf("%v arrives as %v", want, err)
 			}
 		}

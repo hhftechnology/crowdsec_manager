@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -125,22 +126,33 @@ func (r Result) Err() error {
 }
 
 func (r Result) check() error {
-	known := r.Kind == "" || r.Kind == otherError || r.Kind == exitError
-	for _, k := range errorKinds() {
-		known = known || k.name == r.Kind
+	if err := r.checkError(); err != nil {
+		return err
 	}
-	isExit := r.Kind == exitError
+	if r.Refused != 0 && (r.Refused < 100 || r.Refused > 999 || r.Refused == http.StatusOK) {
+		return fmt.Errorf("refused with code %d", r.Refused)
+	}
+	if r.Status != nil && r.Status.Running && r.Status.Since.IsZero() {
+		return errors.New("running, but not since when")
+	}
+	return nil
+}
+
+func (r Result) checkError() error {
+	if r.Kind == exitError {
+		if r.Code < 1 || r.Code > 255 {
+			return fmt.Errorf("exit code %d", r.Code)
+		}
+		return nil
+	}
+	known := slices.ContainsFunc(errorKinds(), func(k errorKind) bool { return k.name == r.Kind })
 	switch {
-	case !known:
-		return errors.New("an unknown kind of error")
+	case r.Code != 0:
+		return errors.New("an exit code without its kind")
 	case r.Kind == "" && r.Error != "":
 		return errors.New("an error without its kind")
-	case isExit && (r.Code < 1 || r.Code > 255) || !isExit && r.Code != 0:
-		return fmt.Errorf("exit code %d", r.Code)
-	case r.Refused != 0 && (r.Refused < 100 || r.Refused > 999 || r.Refused == http.StatusOK):
-		return fmt.Errorf("refused with code %d", r.Refused)
-	case r.Status != nil && r.Status.Running && r.Status.Since.IsZero():
-		return errors.New("running, but not since when")
+	case r.Kind != "" && r.Kind != otherError && !known:
+		return errors.New("an unknown kind of error")
 	}
 	return nil
 }
@@ -275,7 +287,7 @@ func PackArgs(argv []string) ([]byte, error) {
 	if len(text) > maxArgs {
 		return nil, fmt.Errorf("the arguments of a command are longer than %d KB", maxArgs>>10)
 	}
-	return append(binary.BigEndian.AppendUint32(nil, uint32(len(text))), text...), nil
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(text))), text...), nil //nolint:gosec // never more than maxArgs
 }
 
 // ReadArgs is the other side of PackArgs. It reads nothing of the input.

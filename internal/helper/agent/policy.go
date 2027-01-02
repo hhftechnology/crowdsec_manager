@@ -178,8 +178,8 @@ func holds(outer, inner string) bool {
 		if abs, err := filepath.Abs(*p); err == nil {
 			*p = abs
 		}
-		if real, err := filepath.EvalSymlinks(*p); err == nil {
-			*p = real
+		if target, err := filepath.EvalSymlinks(*p); err == nil {
+			*p = target
 		}
 	}
 	name, err := filepath.Rel(outer, inner)

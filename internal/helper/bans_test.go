@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/crowdsec"
 	"github.com/hhftechnology/crowdsec-manager/internal/helper"
@@ -68,7 +69,7 @@ func banStream(t *testing.T, h http.HandlerFunc) (*crowdsec.Stream, *wire, *http
 	p := boxed()
 	p.Services[0].API = srv.URL
 	c, w := connect(t, agent.Handler("v3", p, &fakeHost{}, nil))
-	return &crowdsec.Stream{Base: &url.URL{Scheme: "http", Host: "crowdsec"}, Key: "the-key", Client: helper.BanClient(c, "edge")}, w, c
+	return &crowdsec.Stream{Base: &url.URL{Scheme: "http", Host: "crowdsec"}, Key: "the-key", Client: &http.Client{Transport: helper.Bans(c, "edge")}}, w, c
 }
 
 func TestBanStreamThroughHelper(t *testing.T) {
@@ -103,7 +104,7 @@ func TestHalfABanListIsNone(t *testing.T) {
 	s, w, _ := banStream(t, func(w http.ResponseWriter, _ *http.Request) { writeBans(w) })
 	sink := &counting{each: func(n int) {
 		if n == manyBans/4 {
-			_ = w.Conn.Close()
+			_ = w.Close()
 		}
 	}}
 	if err := s.Pull(t.Context(), sink); err == nil || sink.commits != 0 {
@@ -126,12 +127,12 @@ func TestBanStreamRefused(t *testing.T) {
 		t.Error("CrowdSec's refusal of the key is lost")
 	}
 	// The helper's own refusal must not look like a wrong key, which would stop the site for good.
-	s.Client = helper.BanClient(c, "other")
+	s.Client = &http.Client{Transport: helper.Bans(c, "other")}
 	err := s.Pull(t.Context(), &counting{})
 	if _, ok := errors.AsType[*crowdsec.StatusError](err); ok || !errors.Is(err, host.ErrNotAllowed) || strings.Contains(err.Error(), "the-key") {
 		t.Errorf("a service that the helper does not know: %v", err)
 	}
-	s.Client, s.Key = helper.BanClient(c, "edge"), strings.Repeat("k", 1<<20)
+	s.Client, s.Key = &http.Client{Transport: helper.Bans(c, "edge")}, strings.Repeat("k", 1<<20)
 	if err := s.Pull(t.Context(), &counting{}); err == nil {
 		t.Error("a key of 1 MB was sent")
 	}
@@ -140,9 +141,45 @@ func TestBanStreamRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res, err := helper.BanClient(c, "edge").Do(q); err == nil {
+		if res, err := (&http.Client{Transport: helper.Bans(c, "edge")}).Do(q); err == nil {
 			_ = res.Body.Close()
 			t.Errorf("%s %s was sent", r.method, r.address)
 		}
+	}
+}
+
+// Whoever follows a slow CrowdSec has to see that it is still sending.
+func TestBansArriveAtOnce(t *testing.T) {
+	more := make(chan struct{})
+	parts := []string{`{"new":[`, `],"deleted"`, `:[]}`}
+	s, _, _ := banStream(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, part := range parts {
+			_, _ = io.WriteString(w, part)
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-more:
+			case <-r.Context().Done():
+			}
+		}
+	})
+	q, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://crowdsec/v1/decisions/stream?startup=true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Client.Do(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	for _, part := range parts { // each part is sent only after the one before has arrived
+		got := make(chan error, 1)
+		go func() { _, err := io.ReadFull(res.Body, make([]byte, len(part))); got <- err }()
+		if err := within(t, 5*time.Second, "the next part", got); err != nil {
+			t.Fatal(err)
+		}
+		more <- struct{}{}
+	}
+	if rest, err := io.ReadAll(res.Body); err != nil || len(rest) != 0 {
+		t.Errorf("rest = %q, %v", rest, err)
 	}
 }

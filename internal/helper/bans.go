@@ -13,10 +13,11 @@ import (
 
 const maxKey = 1 << 10
 
-// BanClient is the Client for a crowdsec.Stream whose CrowdSec is a service behind the helper. The Base of
-// that Stream is not used, because the helper knows the address. Nothing but the stream of bans can be asked for.
-func BanClient(c *http.ClientConn, service string) *http.Client {
-	return &http.Client{Transport: &bans{remote: remote{line: c}, service: service}}
+// Bans is the transport for a crowdsec.Stream whose CrowdSec is a service behind the helper. The Base of
+// that Stream is not used, because the helper knows the address. Nothing but the stream of bans can be
+// asked for. What CrowdSec sends arrives at once, so a silence here is one there.
+func Bans(c *http.ClientConn, service string) http.RoundTripper {
+	return &bans{remote: remote{line: c}, service: service}
 }
 
 type bans struct {

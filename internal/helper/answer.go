@@ -48,13 +48,13 @@ func (h *remote) ask(ctx context.Context, target string, q question) (*answer, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	a := &answer{ctx: ctx}
-	a.own, a.cancel = context.WithCancelCause(ctx)
+	own, cancel := context.WithCancelCause(ctx)
+	a := &answer{ctx: ctx, own: own, cancel: cancel}
 	limit := q.limit + patience
 	a.timer = time.AfterFunc(limit, func() {
 		a.cancel(fmt.Errorf("no end after %v: %w", limit, context.DeadlineExceeded))
 	})
-	r, err := http.NewRequestWithContext(a.own, q.method, "https://helper"+q.path+"?"+q.query.Encode(), q.body)
+	r, err := http.NewRequestWithContext(own, q.method, "https://helper"+q.path+"?"+q.query.Encode(), q.body)
 	if err != nil {
 		a.end(nil)
 		return nil, fmt.Errorf("make a request: %w", err)
@@ -63,7 +63,7 @@ func (h *remote) ask(ctx context.Context, target string, q question) (*answer, e
 	if q.key != "" {
 		r.Header.Set("X-Api-Key", q.key)
 	}
-	res, err := h.line.RoundTrip(r)
+	res, err := h.line.RoundTrip(r) //nolint:bodyclose // answer.Close does it
 	if err != nil {
 		err = a.reason(err)
 		a.end(nil)

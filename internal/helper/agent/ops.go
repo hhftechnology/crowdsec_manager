@@ -21,7 +21,7 @@ const (
 	ExecTime    = 10 * time.Minute
 	FileTime    = 5 * time.Minute // 4 MB at 50 KB/s, after waiting for another one
 	ServiceTime = 2 * time.Minute
-	StreamTime  = 10 * time.Minute // a log that is not followed, and bans
+	StreamTime  = 11 * time.Minute // a log that is not followed, and bans; whoever reads those gives up after 10
 	HelloTime   = 10 * time.Second
 	// grace is for the last words after the time is over, before the stream is cut.
 	grace = 5 * time.Second

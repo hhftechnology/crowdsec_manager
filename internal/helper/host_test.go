@@ -104,11 +104,11 @@ func TestErrorsKeepTheirKind(t *testing.T) {
 	kinds := []error{
 		host.ErrNotFound, host.ErrTooLarge, host.ErrNotAllowed, host.ErrNotDurable, host.ErrChanged, context.Canceled, context.DeadlineExceeded,
 	}
-	for _, want := range kinds {
+	for i, want := range kinds {
 		fake.err = fmt.Errorf("what the host said: %w", want)
 		for method, err := range each(t.Context(), h, "edge") {
-			for _, kind := range kinds {
-				if errors.Is(err, kind) != (kind == want) {
+			for j, kind := range kinds {
+				if errors.Is(err, kind) != (i == j) {
 					t.Errorf("%s: %v arrives as %v", method, want, err)
 				}
 			}

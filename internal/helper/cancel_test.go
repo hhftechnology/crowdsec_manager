@@ -82,7 +82,7 @@ func TestBrokenLine(t *testing.T) {
 	c, w := shell(t)
 	h := helper.NewHost(c)
 	parent, child, ended := running(t.Context(), t, h)
-	_ = w.Conn.Close()
+	_ = w.Close()
 	if err := within(t, 5*time.Second, "Exec returns", ended); err == nil || errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want that the line broke", err)
 	}
@@ -198,7 +198,9 @@ func TestFollowedLog(t *testing.T) {
 			}
 		}
 	}()
-	within(t, 5*time.Second, "the helper closes the log", wrote)
+	if err := within(t, 5*time.Second, "the helper closes the log", wrote); err == nil {
+		t.Error("no error")
+	}
 }
 
 // logHost has one log, and ends it with ctx as a host does.
@@ -224,7 +226,7 @@ func TestBrokenLog(t *testing.T) {
 	if _, err := io.WriteString(w, "a line"); err != nil {
 		t.Fatal(err)
 	}
-	_ = line.Conn.Close()
+	_ = line.Close()
 	if got, err := io.ReadAll(log); err == nil {
 		t.Errorf("the log ended well with %q", got)
 	}

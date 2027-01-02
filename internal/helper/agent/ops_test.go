@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,142 +13,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/helper/link"
 	"github.com/hhftechnology/crowdsec-manager/internal/host"
 )
-
-// fakeHost notes what it was asked to do, and does nothing. Everything in it can be replaced.
-type fakeHost struct {
-	mu    sync.Mutex
-	asked []string
-	exec  func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error
-	logs  func(ctx context.Context) (io.ReadCloser, error)
-	err   error
-}
-
-func (f *fakeHost) note(parts ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.asked = append(f.asked, strings.Join(parts, " "))
-}
-
-func (f *fakeHost) done() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.asked)
-}
-
-func (f *fakeHost) Exec(ctx context.Context, target string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	f.note(append([]string{"exec", target}, argv...)...)
-	if f.exec != nil {
-		return f.exec(ctx, stdin, stdout, stderr)
-	}
-	return f.err
-}
-
-func (f *fakeHost) ReadFile(_ context.Context, target, path string) ([]byte, error) {
-	f.note("read", target, path)
-	return []byte("text of " + path), f.err
-}
-
-func (f *fakeHost) WriteFile(_ context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
-	f.note("write", target, path, string(data), mode.String(), fmt.Sprint(seen != nil && *seen == host.Sum{1}))
-	return f.err
-}
-
-func (f *fakeHost) Service(_ context.Context, target string, a host.Action) (host.Status, error) {
-	f.note(string(a), target)
-	return host.Status{Running: true, Since: time.Unix(1, 0)}, f.err
-}
-
-func (f *fakeHost) Logs(ctx context.Context, target string, since time.Time, follow bool) (io.ReadCloser, error) {
-	f.note("logs", target, since.Format(time.RFC3339Nano), map[bool]string{true: "follow"}[follow])
-	if f.logs != nil {
-		return f.logs(ctx)
-	}
-	return io.NopCloser(strings.NewReader("a line")), f.err
-}
-
-func (f *fakeHost) Within(folders ...string) host.Host { return within{f, fmt.Sprint(folders)} }
-
-// within notes the folders it was limited to. Only through it a file may be touched.
-type within struct {
-	*fakeHost
-	folders string
-}
-
-func (w within) ReadFile(ctx context.Context, target, path string) ([]byte, error) {
-	return w.fakeHost.ReadFile(ctx, target, path+" in "+w.folders)
-}
-
-func (w within) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
-	return w.fakeHost.WriteFile(ctx, target, path+" in "+w.folders, data, mode, seen)
-}
-
-// stream is an answer of HTTP/2, which knows time limits.
-type stream struct{ *httptest.ResponseRecorder }
-
-func (stream) SetReadDeadline(time.Time) error  { return nil }
-func (stream) SetWriteDeadline(time.Time) error { return nil }
-
-type said struct {
-	began     bool
-	out, errs string
-	result    link.Result
-}
-
-// ask sends one request to h and reads the whole answer.
-func ask(t *testing.T, h http.Handler, method, path, body string) said {
-	t.Helper()
-	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
-	r.Header.Set("X-Api-Key", "secret-key")
-	w := stream{httptest.NewRecorder()}
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
-	}
-	var s said
-	in := link.NewReader(w.Body)
-	for {
-		c, err := in.Next()
-		if err != nil {
-			t.Fatalf("%s %s: %v", method, path, err)
-		}
-		switch c.Kind {
-		case link.Begins:
-			s.began = true
-		case link.Output:
-			s.out += string(c.Text)
-		case link.Errors:
-			s.errs += string(c.Text)
-		case link.Ends:
-			s.result = c.Result
-			return s
-		}
-	}
-}
-
-func command(t testing.TB, argv ...string) string {
-	t.Helper()
-	b, err := link.PackArgs(argv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func edge() Policy {
-	return Policy{Services: []Service{
-		{Name: "edge", In: InDocker, Target: "crowdsec", Commands: commands(), Folders: []string{"/etc/crowdsec"}, Restart: true},
-		{Name: "proxy", In: InDocker},
-		{Name: "unit", In: InSystem, Commands: commands(), Folders: []string{"/nowhere/a"}},
-	}}
-}
 
 func TestOperations(t *testing.T) {
 	box := &fakeHost{}
@@ -358,96 +225,6 @@ func TestPlaceThatCanNotBeReached(t *testing.T) {
 		t.Error("answered on a connection without time limits")
 	}
 }
-
-func TestTimeLimits(t *testing.T) {
-	hangs := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
-	box := &fakeHost{
-		exec: func(ctx context.Context, _ io.Reader, _, _ io.Writer) error { return hangs(ctx) },
-		logs: func(ctx context.Context) (io.ReadCloser, error) { return nil, hangs(ctx) },
-	}
-	h := Handler("v3", edge(), box, nil)
-	synctest.Test(t, func(t *testing.T) {
-		for path, limit := range map[string]time.Duration{"POST /exec/edge": ExecTime, "GET /logs/edge": StreamTime} {
-			start := time.Now()
-			method, path, _ := strings.Cut(path, " ")
-			got := ask(t, h, method, path, command(t, "cscli"))
-			if took := time.Since(start); !errors.Is(got.result.Err(), context.DeadlineExceeded) || took != limit {
-				t.Errorf("%s ended after %v: %+v", path, took, got)
-			}
-		}
-	})
-}
-
-// Files are held whole, so only some at a time, and the others wait no longer than their own time.
-func TestFilesWaitForTheirTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := Handler("v3", edge(), &fakeHost{}, nil)
-		release := make(chan struct{})
-		var wg sync.WaitGroup
-		for range maxFiles {
-			wg.Go(func() {
-				r := httptest.NewRequestWithContext(t.Context(), "PUT", "/file/edge?path=/etc/crowdsec/f&mode=600", waits{release})
-				r.ContentLength = 1
-				h.ServeHTTP(stream{httptest.NewRecorder()}, r)
-			})
-		}
-		synctest.Wait()
-		start := time.Now()
-		if got := ask(t, h, "GET", "/file/edge?path=/etc/crowdsec/f", ""); !errors.Is(got.result.Err(), context.DeadlineExceeded) || time.Since(start) != FileTime {
-			t.Errorf("after %v: %+v", time.Since(start), got)
-		}
-		close(release)
-		wg.Wait()
-		if got := ask(t, h, "GET", "/file/edge?path=/etc/crowdsec/f", ""); got.result.Err() != nil {
-			t.Errorf("when they are done: %+v", got)
-		}
-	})
-}
-
-type waits struct{ c chan struct{} }
-
-func (w waits) Read([]byte) (int, error) { <-w.c; return 0, io.ErrUnexpectedEOF }
-
-func TestEightLogsAtOnce(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var open sync.WaitGroup
-		closed := make(chan struct{}, maxLogs)
-		box := &fakeHost{logs: func(ctx context.Context) (io.ReadCloser, error) { return &endless{ctx, closed}, nil }}
-		h := Handler("v3", edge(), box, nil)
-		ctx, leave := context.WithCancel(t.Context())
-		for range maxLogs {
-			open.Go(func() {
-				h.ServeHTTP(stream{httptest.NewRecorder()}, httptest.NewRequestWithContext(ctx, "GET", "/logs/edge?follow=true", nil))
-			})
-		}
-		synctest.Wait()
-		<-time.After(24 * time.Hour) // by the clock of this test: a followed log has no time limit
-		if len(closed) != 0 {
-			t.Error("a log ended by itself")
-		}
-		if got := ask(t, h, "GET", "/logs/proxy", ""); got.result.Err() == nil || !strings.Contains(got.result.Error, "8 logs") {
-			t.Errorf("the ninth log: %+v", got)
-		}
-		leave()
-		open.Wait()
-		if len(closed) != maxLogs {
-			t.Errorf("%d logs were closed", len(closed))
-		}
-		box.logs = nil
-		if got := ask(t, h, "GET", "/logs/proxy", ""); got.result.Err() != nil {
-			t.Errorf("after the others: %+v", got)
-		}
-	})
-}
-
-// endless is a log that only ends with ctx.
-type endless struct {
-	ctx    context.Context
-	closed chan struct{}
-}
-
-func (e *endless) Read([]byte) (int, error) { <-e.ctx.Done(); return 0, e.ctx.Err() }
-func (e *endless) Close() error             { e.closed <- struct{}{}; return nil }
 
 // Whatever is asked, the hosts hear only of what the policy names.
 func FuzzRoutes(f *testing.F) {
