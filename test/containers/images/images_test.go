@@ -1,7 +1,9 @@
 package images
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,7 +70,7 @@ func TestCrowdSecNewestFirst(t *testing.T) {
 			t.Errorf("%q is not a CrowdSec image", ref)
 		}
 	}
-	if Tag(got[0]) <= Tag(got[1]) {
+	if !newer(t, Tag(got[0]), Tag(got[1])) {
 		t.Errorf("CrowdSec() = %v, want newest first", got)
 	}
 }
@@ -79,5 +81,25 @@ func TestTag(t *testing.T) {
 	}
 	if got := Tag("localhost:5000/x:2@sha256:" + strings.Repeat("0", 64)); got != "2" {
 		t.Fatalf("Tag with a registry port = %q, want 2", got)
+	}
+}
+
+// newer says whether version a is after b, for tags like v1.10.0.
+func newer(t *testing.T, a, b string) bool {
+	t.Helper()
+	parts := func(v string) [3]int {
+		var p [3]int
+		if _, err := fmt.Sscanf(v, "v%d.%d.%d", &p[0], &p[1], &p[2]); err != nil {
+			t.Fatalf("%q is not vX.Y.Z: %v", v, err)
+		}
+		return p
+	}
+	pa, pb := parts(a), parts(b)
+	return slices.Compare(pa[:], pb[:]) > 0
+}
+
+func TestNewer(t *testing.T) {
+	if !newer(t, "v1.10.0", "v1.9.5") || newer(t, "v1.7.8", "v1.8.3") || newer(t, "v1.8.3", "v1.8.3") {
+		t.Fatal("newer compares versions wrongly")
 	}
 }
