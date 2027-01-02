@@ -40,7 +40,8 @@ func ParseAddress(s string) (*url.URL, error) {
 }
 
 func checkAddress(u *url.URL) error {
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.Contains(u.Path, "@") {
+	// After a ? or # nothing is needed, and it may be the rest of a password.
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.Contains(u.Path, "@") {
 		return errAddress
 	}
 	return nil

@@ -308,20 +308,28 @@ func TestLostAnswer(t *testing.T) {
 	}
 }
 
+// A stranger behind the same proxy must not keep the right helper out.
 func TestGuessing(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	c := s.code(t, "cabin")
-	for n := range byte(5) {
-		if _, err := Join(t.Context(), s.url, s.wrong(n), newKey(t)); !errors.Is(err, ErrUnknownCode) {
+	for n := range byte(8) {
+		want := ErrUnknownCode
+		if n >= 5 {
+			want = ErrPaused
+		}
+		if _, err := Join(t.Context(), s.url, s.wrong(n), newKey(t)); !errors.Is(err, want) || !strings.Contains(err.Error(), "helper code") && !strings.Contains(err.Error(), "wait") {
 			t.Fatalf("guess %d: %v", n, err)
 		}
 	}
-	if _, err := Join(t.Context(), s.url, c, newKey(t)); !errors.Is(err, ErrPaused) || !strings.Contains(err.Error(), "wait") {
-		t.Errorf("the right code during the pause: %v", err)
-	}
 	if n := len(s.helpers(t)); n != 0 {
 		t.Errorf("%d helpers got in", n)
+	}
+	if _, err := Join(t.Context(), s.url, c, newKey(t)); err != nil {
+		t.Errorf("the right code during the pause: %v", err)
+	}
+	if n := strings.Count(s.logs.String(), "level=WARN"); n != 1 {
+		t.Errorf("%d warnings for one pause: %s", n, s.logs)
 	}
 }
 
@@ -355,11 +363,10 @@ func TestCodeIsNeverLogged(t *testing.T) { // not parallel: it takes over the lo
 	other := s.code(t, "boat")
 	other.Manager[0]++
 	outcome(other, s.url, ErrOtherManager)
-	for n := range byte(5) {
+	for n := range byte(3) { // the used and the expired one counted too
 		outcome(s.wrong(n), s.url, ErrUnknownCode)
 	}
-	outcome(s.code(t, "barn"), s.url, ErrPaused)
-	s.door = newDoor()
+	outcome(s.wrong(5), s.url, ErrPaused)
 	if err := s.db.Close(); err != nil {
 		t.Fatal(err)
 	}

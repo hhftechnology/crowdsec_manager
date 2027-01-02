@@ -1,8 +1,11 @@
 package platform
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -38,5 +41,33 @@ func TestCaller(t *testing.T) {
 	}
 	if got := cfg.Caller(&http.Request{RemoteAddr: "@"}); got.IsValid() {
 		t.Errorf("no address at all: got %v", got)
+	}
+}
+
+// A proxy that we were not told about hides who calls. That is worth one line, not one for each request.
+func TestUnknownProxyIsLoggedOnce(t *testing.T) {
+	cfg := Config{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	var logs bytes.Buffer
+	caller := cfg.Callers(slog.New(slog.NewTextHandler(&logs, nil)))
+	ask := func(peer, forwarded, want string) {
+		t.Helper()
+		r := &http.Request{RemoteAddr: peer, Header: http.Header{}}
+		if forwarded != "" {
+			r.Header.Set("X-Forwarded-For", forwarded)
+		}
+		if got := caller(r); got != netip.MustParseAddr(want) {
+			t.Errorf("got %v, want %s", got, want)
+		}
+	}
+	ask("10.0.0.1:1", "198.51.100.7", "198.51.100.7")
+	ask("192.0.2.1:1", "", "192.0.2.1")
+	if logs.Len() != 0 {
+		t.Errorf("nothing was wrong: %s", logs.String())
+	}
+	for range 3 {
+		ask("192.0.2.1:1", "198.51.100.7", "192.0.2.1")
+	}
+	if all := logs.String(); strings.Count(all, "\n") != 1 || !strings.Contains(all, "CSM_TRUSTED_PROXIES") || !strings.Contains(all, "192.0.2.1") {
+		t.Errorf("log: %s", all)
 	}
 }

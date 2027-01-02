@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/helper/link"
 )
@@ -18,7 +19,11 @@ import (
 // Join pairs this helper with the manager and returns the manager's key. The code is sent only after the other
 // side proved to be the manager that made it. Doing it again with the same code and key does no harm.
 func Join(ctx context.Context, manager *url.URL, c Code, own ed25519.PrivateKey) (ed25519.PublicKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, pairingTime)
+	return join(ctx, manager, c, own, pairingTime)
+}
+
+func join(ctx context.Context, manager *url.URL, c Code, own ed25519.PrivateKey, limit time.Duration) (ed25519.PublicKey, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	conn, err := link.DialPairing(ctx, manager)
 	if err != nil {
@@ -77,9 +82,12 @@ func ask(ctx context.Context, inside *http.ClientConn, c Code) error {
 
 // Start makes sure that this helper is paired with the manager that made the code. What it needs later lies in
 // dir. A code that was used here before is not used again, because a container starts with the same command
-// each time; then paired is false.
+// each time; then paired is false. Nobody else may be able to put files there.
 func Start(ctx context.Context, dir string, manager *url.URL, c Code) (paired bool, err error) {
-	own, err := MakeKey(dir)
+	if err := checkFolder(dir); err != nil {
+		return false, err
+	}
+	own, err := makeKey(dir, ours)
 	if err != nil {
 		return false, err
 	}
@@ -98,5 +106,8 @@ func Start(ctx context.Context, dir string, manager *url.URL, c Code) (paired bo
 	if err != nil {
 		return false, err
 	}
-	return true, Saved{Manager: manager, Key: key, Code: c.hash()}.save(dir)
+	if err := (Saved{Manager: manager, Key: key, Code: c.hash()}).save(dir); err != nil {
+		return false, fmt.Errorf("the manager let this helper in, but that could not be saved; repair it and run the same command again: %w", err)
+	}
+	return true, nil
 }

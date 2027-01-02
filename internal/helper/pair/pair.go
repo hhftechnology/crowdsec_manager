@@ -35,8 +35,8 @@ var (
 	ErrOtherManager = errors.New("the manager at this address is not the one that made the code, or something on the way answers for it; check the address after --server, and make the code on that manager")
 	// ErrNotWaiting means the manager has no code that could be used now, so it did not even ask for ours.
 	ErrNotWaiting = errors.New("the manager is not waiting for a helper: the code has expired, or it was used or replaced; make a new one on the manager with: crowdsec-manager helper code")
-	// ErrPaused means too many wrong codes came from this address. Then the right one is refused too.
-	ErrPaused = errors.New("too many wrong codes came from this address; check the code, wait one minute and try again")
+	// ErrPaused means the code is wrong, and so were many others from this address. A right one still works.
+	ErrPaused = errors.New("this code does not work, and neither did others from this address; check it, wait one minute and try again")
 	// ErrBusy means too many helpers are pairing right now.
 	ErrBusy = errors.New("too many helpers are pairing at this moment; wait one minute and try again")
 

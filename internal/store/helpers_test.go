@@ -37,7 +37,7 @@ func addCode(t testing.TB, db *DB, secret, name string) ([32]byte, string) {
 
 func use(t testing.TB, db *DB, hash [32]byte, key ed25519.PublicKey, at time.Time) Helper {
 	t.Helper()
-	h, err := db.UseCode(t.Context(), hash, key, at)
+	h, _, err := db.UseCode(t.Context(), hash, key, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,10 +55,10 @@ func TestUseCode(t *testing.T) {
 	if again := use(t, db, hash, key, noon().Add(48*time.Hour)); again.ID != h.ID {
 		t.Errorf("the same key got %+v", again)
 	}
-	if got, err := db.UseCode(t.Context(), hash, helperKey(t), noon()); !errors.Is(err, ErrCodeUsed) || got.ID != 0 {
+	if got, _, err := db.UseCode(t.Context(), hash, helperKey(t), noon()); !errors.Is(err, ErrCodeUsed) || got.ID != 0 {
 		t.Errorf("another key: %+v, %v", got, err)
 	}
-	if _, err := db.UseCode(t.Context(), sha256.Sum256([]byte("b")), key, noon()); !errors.Is(err, ErrNoCode) {
+	if _, _, err := db.UseCode(t.Context(), sha256.Sum256([]byte("b")), key, noon()); !errors.Is(err, ErrNoCode) {
 		t.Errorf("unknown code: %v", err)
 	}
 }
@@ -66,7 +66,7 @@ func TestUseCode(t *testing.T) {
 func TestCodeEndsOnTime(t *testing.T) {
 	db := open(t, t.TempDir())
 	hash, _ := addCode(t, db, "a", "cabin")
-	if _, err := db.UseCode(t.Context(), hash, helperKey(t), noon().Add(10*time.Minute)); !errors.Is(err, ErrCodeExpired) {
+	if _, _, err := db.UseCode(t.Context(), hash, helperKey(t), noon().Add(10*time.Minute)); !errors.Is(err, ErrCodeExpired) {
 		t.Errorf("after ten minutes: %v", err)
 	}
 	use(t, db, hash, helperKey(t), noon().Add(10*time.Minute-time.Second))
@@ -82,7 +82,7 @@ func TestOldCodesAreCleanedUp(t *testing.T) {
 	if _, err := db.AddCode(t.Context(), sha256.Sum256([]byte("new")), "test", "barn", later, later.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UseCode(t.Context(), old, helperKey(t), later); !errors.Is(err, ErrNoCode) {
+	if _, _, err := db.UseCode(t.Context(), old, helperKey(t), later); !errors.Is(err, ErrNoCode) {
 		t.Errorf("the old code: %v", err)
 	}
 	use(t, db, used, key, later)
@@ -92,7 +92,7 @@ func TestNamesOfCodes(t *testing.T) {
 	db := open(t, t.TempDir())
 	first, _ := addCode(t, db, "1", "cabin")
 	second, _ := addCode(t, db, "2", "cabin") // asked again: the first is lost
-	if _, err := db.UseCode(t.Context(), first, helperKey(t), noon()); !errors.Is(err, ErrNoCode) {
+	if _, _, err := db.UseCode(t.Context(), first, helperKey(t), noon()); !errors.Is(err, ErrNoCode) {
 		t.Errorf("a replaced code: %v", err)
 	}
 	use(t, db, second, helperKey(t), noon())
@@ -109,15 +109,27 @@ func TestNamesOfCodes(t *testing.T) {
 	}
 }
 
-// A helper that pairs again with a new code stays the same helper.
+// A helper that pairs again with a new code stays the same helper. Only a name that a person typed replaces its own.
 func TestPairingAgainKeepsTheNumber(t *testing.T) {
 	db := open(t, t.TempDir())
 	key := helperKey(t)
 	one, _ := addCode(t, db, "1", "cabin")
-	h := use(t, db, one, key, noon())
-	two, _ := addCode(t, db, "2", "barn")
-	if again := use(t, db, two, key, noon()); again.ID != h.ID || again.Name != "barn" {
-		t.Errorf("got %+v", again)
+	h, before, err := db.UseCode(t.Context(), one, key, noon())
+	if err != nil || before.ID != 0 {
+		t.Fatalf("a new helper was known as %+v, %v", before, err)
+	}
+	for _, step := range []struct{ typed, want, before string }{{"barn", "barn", "cabin"}, {"", "barn", "barn"}} {
+		code, _ := addCode(t, db, "code "+step.typed, step.typed)
+		for range 2 { // the second time as after a lost answer
+			again, before, err := db.UseCode(t.Context(), code, key, noon())
+			if err != nil || again.ID != h.ID || again.Name != step.want || before.ID != h.ID {
+				t.Errorf("got %+v, before %+v, %v", again, before, err)
+			}
+			if step.before != "" && before.Name != step.before {
+				t.Errorf("it was called %q before, want %q", before.Name, step.before)
+			}
+			step.before = "" // now it has its new name already
+		}
 	}
 	all, err := db.Helpers(t.Context())
 	if err != nil || len(all) != 1 {
@@ -138,7 +150,7 @@ func TestRemoveHelper(t *testing.T) {
 		if h, err := db.RemoveHelper(t.Context(), ref); err != nil || h.ID != helpers[i].ID {
 			t.Fatalf("remove %s: %+v, %v", ref, h, err)
 		}
-		if _, err := db.UseCode(t.Context(), codes[i], helpers[i].Key, noon()); !errors.Is(err, ErrNoCode) {
+		if _, _, err := db.UseCode(t.Context(), codes[i], helpers[i].Key, noon()); !errors.Is(err, ErrNoCode) {
 			t.Errorf("the code of a removed helper: %v", err)
 		}
 	}
@@ -175,17 +187,64 @@ func TestCodeWaiting(t *testing.T) {
 			t.Errorf("%s: %t, %v", what, got, err)
 		}
 	}
+	seen := func(at time.Time) {
+		t.Helper()
+		if _, err := db.write.ExecContext(t.Context(), "UPDATE helper SET seen = ?", at.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check("no code", noon(), false)
 	hash, _ := addCode(t, db, "1", "cabin")
 	check("a fresh code", noon(), true)
 	check("an expired code", noon().Add(10*time.Minute), false)
-	h := use(t, db, hash, helperKey(t), noon())
+	key := helperKey(t)
+	use(t, db, hash, key, noon())
 	check("used, and maybe the answer was lost", noon().Add(time.Hour), true)
 	check("used long ago", noon().Add(25*time.Hour), false)
-	if _, err := db.write.ExecContext(t.Context(), "UPDATE helper SET seen = 1 WHERE id = ?", h.ID); err != nil {
+	seen(noon().Add(time.Second))
+	check("the helper has connected since", noon().Add(time.Minute), false)
+
+	again, _ := addCode(t, db, "2", "cabin 2")
+	use(t, db, again, key, noon().Add(5*time.Minute))
+	check("a helper that connected before paired again", noon().Add(time.Hour), true)
+	use(t, db, again, key, noon().Add(time.Hour)) // the same question again does not count as a new use
+	seen(noon().Add(6 * time.Minute))
+	check("it has connected since", noon().Add(time.Hour), false)
+}
+
+// An unknown or used code must not take the lock that everybody who writes waits for.
+func TestWrongCodesDoNotWrite(t *testing.T) {
+	db := open(t, t.TempDir())
+	used, _ := addCode(t, db, "1", "cabin")
+	use(t, db, used, helperKey(t), noon())
+	tx, err := db.write.BeginTx(t.Context(), nil) // the only writing connection is taken
+	if err != nil {
 		t.Fatal(err)
 	}
-	check("the helper has connected since", noon(), false)
+	defer func() { _ = tx.Rollback() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := db.UseCode(ctx, sha256.Sum256([]byte("x")), helperKey(t), noon()); !errors.Is(err, ErrNoCode) {
+		t.Errorf("an unknown code: %v", err)
+	}
+	if _, _, err := db.UseCode(ctx, used, helperKey(t), noon()); !errors.Is(err, ErrCodeUsed) {
+		t.Errorf("a used code: %v", err)
+	}
+}
+
+// The database itself refuses two helpers with one name.
+func TestHelperNamesAreUnique(t *testing.T) {
+	db := open(t, t.TempDir())
+	add := func(name string) error {
+		_, err := db.write.ExecContext(t.Context(), "INSERT INTO helper (name, key, made) VALUES (?, ?, 1)", name, []byte(helperKey(t)))
+		return err
+	}
+	if err := add("cabin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("cabin"); err == nil || !strings.Contains(err.Error(), "helper.name") {
+		t.Errorf("got %v", err)
+	}
 }
 
 func TestHelperErrorsNameTheFile(t *testing.T) {
@@ -205,7 +264,7 @@ func TestHelperErrorsNameTheFile(t *testing.T) {
 			_, err := db.AddCode(ctx, [32]byte{}, "", "", noon(), noon())
 			return err
 		},
-		"use": func(ctx context.Context) error { _, err := db.UseCode(ctx, [32]byte{}, nil, noon()); return err },
+		"use": func(ctx context.Context) error { _, _, err := db.UseCode(ctx, [32]byte{}, nil, noon()); return err },
 	} {
 		if err := do(t.Context()); err == nil || !strings.Contains(err.Error(), "manager.db") {
 			t.Errorf("%s: %v", what, err)

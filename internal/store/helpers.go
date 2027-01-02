@@ -25,7 +25,7 @@ var (
 	// ErrNoCode means the code was never made here, was replaced or cleaned up, or its helper was removed.
 	ErrNoCode = errors.New("the manager does not know this code; was it replaced by a newer one, or was its helper removed? Make a new one on the manager with: crowdsec-manager helper code")
 	// ErrCodeUsed means another helper has used the code.
-	ErrCodeUsed = errors.New("another helper has used this code already; make a new one on the manager with: crowdsec-manager helper code")
+	ErrCodeUsed = errors.New("another helper has used this code already; make a new one on the manager with: crowdsec-manager helper code. If that was not you, also remove that helper there: crowdsec-manager helper list shows it")
 	// ErrCodeExpired means nobody used the code in time.
 	ErrCodeExpired = errors.New("this code has expired; make a new one on the manager with: crowdsec-manager helper code")
 )
@@ -55,10 +55,11 @@ func (db *DB) AddCode(ctx context.Context, hash [32]byte, who, name string, now,
 			now.Add(-keepCodes).Unix(), name); err != nil {
 			return err
 		}
+		typed := name != ""
 		if err := freeName(ctx, tx, &name); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO helper_code (hash, who, name, ends) VALUES (?, ?, ?, ?)", hash[:], who, name, ends.Unix())
+		_, err := tx.ExecContext(ctx, "INSERT INTO helper_code (hash, who, name, typed, ends) VALUES (?, ?, ?, ?, ?)", hash[:], who, name, typed, ends.Unix())
 		return err
 	})
 	return name, err
@@ -86,12 +87,13 @@ func freeName(ctx context.Context, tx *sql.Tx, name *string) error {
 	}
 }
 
-// CodeWaiting says whether a helper could pair now: a code is waiting, or one was used by a helper that never
-// connected since. That helper may not have got our answer, and then it asks again.
+// CodeWaiting says whether a helper could pair now: a code is waiting, or one was used by a helper that has not
+// connected since. That helper may not have got our answer, and then it asks again. A contact in the same second
+// counts as before, because shutting out a helper is worse than asking one caller too many.
 func (db *DB) CodeWaiting(ctx context.Context, now time.Time) (bool, error) {
 	var waiting bool
 	err := db.read.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM helper_code c LEFT JOIN helper h ON h.id = c.helper
-		WHERE c.ends > CASE WHEN c.helper IS NULL THEN ?1 ELSE ?2 END AND h.seen IS NULL)`,
+		WHERE c.ends > CASE WHEN c.helper IS NULL THEN ?1 ELSE ?2 END AND (h.seen IS NULL OR h.seen <= c.used))`,
 		now.Unix(), now.Add(-keepCodes).Unix()).Scan(&waiting)
 	if err != nil {
 		return false, fmt.Errorf("look for pairing codes in %s: %w", db.path, err)
@@ -101,42 +103,68 @@ func (db *DB) CodeWaiting(ctx context.Context, now time.Time) (bool, error) {
 
 // UseCode lets the helper with this key in, and marks the code as used. Both happen or neither.
 // The same key with the same code gets the same answer again, however late, so a lost answer does no harm.
-// A helper that we know already keeps its number and takes the name of the new code.
-func (db *DB) UseCode(ctx context.Context, hash [32]byte, key ed25519.PublicKey, now time.Time) (Helper, error) {
-	var h Helper
-	err := db.inTx(ctx, "pair a helper", func(tx *sql.Tx) error {
-		var name string
-		var ends int64
-		var usedBy sql.NullInt64
-		err := tx.QueryRowContext(ctx, "SELECT name, ends, helper FROM helper_code WHERE hash = ?", hash[:]).Scan(&name, &ends, &usedBy)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNoCode
-		}
+// A helper that we know already keeps its number, and its name too unless a person typed one for the new code.
+// before is how we knew it, or empty. A code that is refused costs one look: writers do not wait for guesses.
+func (db *DB) UseCode(ctx context.Context, hash [32]byte, key ed25519.PublicKey, now time.Time) (h, before Helper, err error) {
+	code, err := findCode(ctx, db.read, hash, key, now)
+	if err != nil {
+		return Helper{}, Helper{}, fmt.Errorf("look for a pairing code in %s: %w", db.path, err)
+	}
+	if code.user.ID != 0 {
+		return code.user, code.user, nil
+	}
+	err = db.inTx(ctx, "pair a helper", func(tx *sql.Tx) error {
+		code, err := findCode(ctx, tx, hash, key, now) // again: another helper may have been faster
 		if err != nil {
 			return err
 		}
-		if usedBy.Valid {
-			h, err = scanHelper(tx.QueryRowContext(ctx, selectHelpers+" WHERE id = ?", usedBy.Int64))
-			if err == nil && !h.Key.Equal(key) {
-				return ErrCodeUsed
-			}
+		if code.user.ID != 0 {
+			h, before = code.user, code.user
+			return nil
+		}
+		before, err = scanHelper(tx.QueryRowContext(ctx, selectHelpers+" WHERE key = ?", []byte(key)))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if now.Unix() >= ends {
-			return ErrCodeExpired
-		}
-		h, err = scanHelper(tx.QueryRowContext(ctx, `INSERT INTO helper (name, key, made) VALUES (?, ?, ?)
-			ON CONFLICT (key) DO UPDATE SET name = excluded.name RETURNING `+helperColumns, name, []byte(key), now.Unix()))
+		h, err = scanHelper(tx.QueryRowContext(ctx, `INSERT INTO helper (name, key, made) VALUES (?1, ?2, ?3)
+			ON CONFLICT (key) DO UPDATE SET name = iif(?4, excluded.name, name) RETURNING `+helperColumns, code.name, []byte(key), now.Unix(), code.typed))
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE helper_code SET helper = ? WHERE hash = ?", h.ID, hash[:])
+		_, err = tx.ExecContext(ctx, "UPDATE helper_code SET helper = ?, used = ? WHERE hash = ?", h.ID, now.Unix(), hash[:])
 		return err
 	})
 	if err != nil {
-		return Helper{}, err
+		return Helper{}, Helper{}, err
 	}
-	return h, nil
+	return h, before, nil
+}
+
+type pairingCode struct {
+	name  string
+	typed bool
+	user  Helper // who used it already, with the same key; empty if nobody did
+}
+
+// findCode finds a code that this key may use, or may have used before.
+func findCode(ctx context.Context, from asker, hash [32]byte, key ed25519.PublicKey, now time.Time) (c pairingCode, err error) {
+	var ends int64
+	var usedBy sql.NullInt64
+	err = from.QueryRowContext(ctx, "SELECT name, typed, ends, helper FROM helper_code WHERE hash = ?", hash[:]).Scan(&c.name, &c.typed, &ends, &usedBy)
+	if err == nil && usedBy.Valid {
+		c.user, err = scanHelper(from.QueryRowContext(ctx, selectHelpers+" WHERE id = ?", usedBy.Int64))
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows): // no code, or its helper was removed just now
+		return c, ErrNoCode
+	case err != nil:
+		return c, err
+	case usedBy.Valid && !c.user.Key.Equal(key):
+		return c, ErrCodeUsed
+	case !usedBy.Valid && now.Unix() >= ends:
+		return c, ErrCodeExpired
+	}
+	return c, nil
 }
 
 const (

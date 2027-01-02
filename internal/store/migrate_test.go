@@ -279,8 +279,8 @@ func TestEveryCheckHasAName(t *testing.T) {
 			}
 		}
 	}
-	if checks != 11 {
-		t.Errorf("found %d checks, want 11", checks)
+	if checks != 13 {
+		t.Errorf("found %d checks, want 13", checks)
 	}
 }
 

@@ -35,17 +35,15 @@ func helper(ctx context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func helperCommand(ctx context.Context, args, environ []string, stdout io.Writer) error {
-	if len(args) == 0 {
-		return errUsage
-	}
 	cfg, err := platform.LoadConfig(environ)
 	if err != nil {
 		return err
 	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return pairHelper(ctx, cfg, args, environ, stdout)
+	}
 	command, rest := args[0], args[1:]
 	switch {
-	case strings.HasPrefix(command, "-"):
-		return pairHelper(ctx, cfg, args, stdout)
 	case len(rest) > 0 && strings.HasPrefix(rest[0], "-"): // such as --help, which would make a strange name
 		return errUsage
 	case command == "code" && len(rest) <= 1:
@@ -106,22 +104,22 @@ func helperList(ctx context.Context, db *store.DB, stdout io.Writer) error {
 		return err
 	}
 	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NUMBER\tNAME\tPAIRED\tLAST SEEN") // Flush reports what goes wrong
+	_, _ = fmt.Fprintln(w, "NUMBER\tNAME\tKEY\tPAIRED\tLAST SEEN") // Flush reports what goes wrong
 	for _, h := range helpers {
 		seen := "never"
 		if !h.Seen.IsZero() {
 			seen = h.Seen.Format(time.DateTime)
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", h.ID, h.Name, h.Made.Format(time.DateTime), seen)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", h.ID, h.Name, store.HelperID(h.Key)[:8], h.Made.Format(time.DateTime), seen)
 	}
 	return w.Flush()
 }
 
 // pairHelper runs on the other machine. It repeats neither the address, which can hold a login, nor the code.
-func pairHelper(ctx context.Context, cfg platform.Config, args []string, stdout io.Writer) error {
+func pairHelper(ctx context.Context, cfg platform.Config, args, environ []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("helper", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // its errors repeat what was typed
-	server, typed := flags.String("server", "", ""), flags.String("code", "", "")
+	server, typed := flags.String("server", setting(environ, "CSM_HELPER_SERVER"), ""), flags.String("code", setting(environ, "CSM_HELPER_CODE"), "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *server == "" || *typed == "" {
 		return errUsage
 	}
@@ -143,4 +141,13 @@ func pairHelper(ctx context.Context, cfg platform.Config, args []string, stdout 
 	}
 	_, err = fmt.Fprintln(stdout, said)
 	return err
+}
+
+func setting(environ []string, name string) (value string) {
+	for _, pair := range environ {
+		if v, ok := strings.CutPrefix(pair, name+"="); ok {
+			value = v
+		}
+	}
+	return value
 }

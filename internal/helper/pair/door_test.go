@@ -2,6 +2,7 @@ package pair
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,24 +17,35 @@ import (
 func at(s string) netip.Prefix { return block(netip.MustParseAddr(s)) }
 
 func TestPause(t *testing.T) {
-	d, now := newDoor(), time.Now()
+	d, now, a := newDoor(), time.Now(), at("192.0.2.1")
 	for range 4 {
-		d.wrong(at("192.0.2.1"), now)
+		if d.wrong(a, now) != counted {
+			t.Error("the first four only count")
+		}
 	}
-	if d.paused(at("192.0.2.1"), now) {
-		t.Error("paused after four")
+	if got := d.wrong(a, now); got != pauseBegins {
+		t.Errorf("the fifth: %v", got)
 	}
-	d.wrong(at("192.0.2.1"), now)
-	if !d.paused(at("192.0.2.1"), now.Add(59*time.Second)) || d.paused(at("192.0.2.2"), now) {
+	if got := d.wrong(a, now.Add(59*time.Second)); got != paused || d.wrong(at("192.0.2.2"), now) != counted {
 		t.Error("five wrong codes must pause this address and no other")
 	}
 	now = now.Add(time.Minute)
-	if d.paused(at("192.0.2.1"), now) {
-		t.Error("still paused after a minute")
+	if got := d.wrong(a, now); got != counted {
+		t.Errorf("after a minute the count starts again, got %v", got)
 	}
-	d.wrong(at("192.0.2.1"), now)
-	if d.paused(at("192.0.2.1"), now) {
-		t.Error("the count did not start again")
+}
+
+func TestWrongCodesAreForgotten(t *testing.T) {
+	d, now, a := newDoor(), time.Now(), at("192.0.2.1")
+	for range 20 {
+		if d.wrong(a, now) != counted {
+			t.Fatal("rare mistakes add up to a pause")
+		}
+		now = now.Add(15 * time.Minute)
+	}
+	d.wrong(at("192.0.2.2"), now)
+	if len(d.guesses) != 1 {
+		t.Errorf("%d addresses are remembered, want only the new one", len(d.guesses))
 	}
 }
 
@@ -42,7 +54,7 @@ func TestIPv6CountsPerNetwork(t *testing.T) {
 	for _, a := range []string{"2001:db8::1", "2001:db8::2", "2001:db8:0:0:1::", "2001:db8::4", "2001:db8::5"} {
 		d.wrong(at(a), now)
 	}
-	if !d.paused(at("2001:db8::ffff"), now) || d.paused(at("2001:db8:0:1::1"), now) {
+	if d.wrong(at("2001:db8::ffff"), now) != paused || d.wrong(at("2001:db8:0:1::1"), now) != counted {
 		t.Error("a /64 counts as one address")
 	}
 	if at("::ffff:192.0.2.1") != at("192.0.2.1") || at("fe80::1%eth0") != at("fe80::1") {
@@ -64,37 +76,46 @@ func TestGuessesAreBounded(t *testing.T) {
 }
 
 func TestTooManyPairings(t *testing.T) {
-	d, now := newDoor(), time.Now()
-	var leave []func()
-	enter := func(a string) error {
-		l, err := d.enter(at(a), now)
-		if err == nil {
-			leave = append(leave, l)
+	d := newDoor()
+	dropped := map[string]bool{}
+	enter := func(name, a string) *place {
+		t.Helper()
+		p, err := d.enter(at(a), func() { dropped[name] = true })
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		return err
+		return p
 	}
-	for range maxPerAddress {
-		if err := enter("192.0.2.1"); err != nil {
-			t.Fatal(err)
-		}
+	oldest := enter("asked", "192.0.2.1")
+	if !d.asks(oldest) {
+		t.Fatal("the first is gone already")
 	}
-	if err := enter("192.0.2.1"); !errors.Is(err, ErrBusy) {
-		t.Errorf("one more from the same address: %v", err)
+	first := enter("silent", "192.0.2.1")
+	for i := range maxPerAddress - 2 {
+		enter(fmt.Sprint("same ", i), "192.0.2.1")
 	}
+	enter("one more from there", "192.0.2.1")
+	if !dropped["silent"] || len(dropped) != 1 || d.asks(first) {
+		t.Errorf("dropped %v, want the oldest of this address that has not asked", dropped)
+	}
+	d.leave(first) // its own goroutine ends later; that must not free a second place
 	for i := range maxPairings - maxPerAddress {
-		if err := enter(netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}).String()); err != nil {
-			t.Fatal(err)
+		enter(fmt.Sprint("other ", i), netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}).String())
+	}
+	enter("one more in total", "198.51.100.1")
+	if !dropped["same 0"] || len(dropped) != 2 || len(d.places) != maxPairings {
+		t.Errorf("dropped %v, %d places", dropped, len(d.places))
+	}
+	for _, p := range d.places {
+		d.asks(p)
+	}
+	for _, a := range []string{"198.51.100.2", "192.0.2.1"} {
+		if _, err := d.enter(at(a), nil); !errors.Is(err, ErrBusy) {
+			t.Errorf("all are being answered: %v", err)
 		}
 	}
-	if err := enter("198.51.100.1"); !errors.Is(err, ErrBusy) {
-		t.Errorf("one more in total: %v", err)
-	}
-	for _, l := range leave {
-		l()
-	}
-	if err := enter("192.0.2.1"); err != nil || len(d.running) != 1 {
-		t.Errorf("after all left: %v, %d addresses", err, len(d.running))
-	}
+	d.leave(oldest)
+	enter("after one left", "198.51.100.2")
 }
 
 // Refused before the connection is taken over: the answer is a plain one.
@@ -125,12 +146,19 @@ func TestRefusedBeforeTheUpgrade(t *testing.T) {
 		for range 5 {
 			m.door.wrong(at("192.0.2.1"), time.Now())
 		}
-		if h := call("paused", http.StatusTooManyRequests); h.Get("Retry-After") != "60" {
+		call("paused, but its next code may be right", http.StatusUpgradeRequired)
+		for i := range maxPairings {
+			p, err := m.door.enter(at(netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}).String()), nil)
+			if err != nil || !m.door.asks(p) {
+				t.Fatal(err)
+			}
+			defer m.door.leave(p)
+		}
+		if h := call("all places are taken", http.StatusServiceUnavailable); h.Get("Retry-After") != "60" {
 			t.Errorf("Retry-After is %q", h.Get("Retry-After"))
 		}
-		<-time.After(time.Minute)
-		call("after the pause", http.StatusUpgradeRequired)
-		<-time.After(9 * time.Minute)
+		m.door = newDoor()
+		<-time.After(10 * time.Minute)
 		call("the code has expired", http.StatusConflict)
 	})
 }

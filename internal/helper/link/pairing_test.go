@@ -128,7 +128,8 @@ func TestParseAddress(t *testing.T) {
 			t.Errorf("%q: %v", good, err)
 		}
 	}
-	for _, bad := range []string{"", "manager.example.com", "ftp://me:hunter2@manager", "https://me:hunter2@manager:port", "https://", "https://a/me:hunter2@b"} {
+	for _, bad := range []string{"", "manager.example.com", "ftp://me:hunter2@manager", "https://me:hunter2@manager:port", "https://", "https://a/me:hunter2@b",
+		"https://bob:12#hunter2@host", "https://bob:12?hunter2@host", "https://manager?", "https://manager/?token=hunter2"} {
 		if _, err := link.ParseAddress(bad); err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "https://name") {
 			t.Errorf("%q: %v", bad, err)
 		}

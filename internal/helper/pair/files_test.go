@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -160,5 +161,119 @@ func TestStartFails(t *testing.T) {
 	blocked := filepath.Join(file, "data") // below a file, so no folder can be made
 	if _, err := Start(t.Context(), blocked, s.url, s.wrong(1)); err == nil {
 		t.Error("a data folder that cannot be made")
+	}
+}
+
+// Saving after a good pairing can still fail, for example on a full disk.
+func TestStartCannotSave(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	s.logs.mu.Lock()
+	s.logs.at = func(line string) { // the manager is done, the helper has not saved yet
+		if strings.Contains(line, "helper paired") {
+			if err := os.Mkdir(filepath.Join(dir, "manager.json"), 0o700); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	s.logs.mu.Unlock()
+	if paired, err := Start(t.Context(), dir, s.url, s.code(t, "cabin")); err == nil || paired {
+		t.Errorf("paired %t, %v", paired, err)
+	}
+}
+
+// Who reads while it is replaced sees the old file or the new one, never a half.
+func TestSavingReplacesTheWholeFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	save := func(address string) {
+		t.Helper()
+		if err := (Saved{Manager: parse(t, address), Key: make([]byte, 32)}).save(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("http://old")
+	old, err := os.Open(filepath.Join(dir, "manager.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = old.Close() }()
+	save("http://new")
+	if text, err := io.ReadAll(old); err != nil || !strings.Contains(string(text), "http://old") {
+		t.Errorf("the old file changed: %q, %v", text, err)
+	}
+	if saved, err := Load(dir); err != nil || saved.Manager.String() != "http://new" {
+		t.Errorf("after saving: %v, %v", saved.Manager, err)
+	}
+}
+
+func TestFolderThatOthersCanChange(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	c := s.code(t, "cabin")
+	for _, mode := range []fs.FileMode{0o770, 0o707, 0o720, 0o702} {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Start(t.Context(), dir, s.url, c); err == nil || !strings.Contains(err.Error(), "chmod go-w "+dir) {
+			t.Errorf("mode %v: %v", mode, err)
+		}
+		if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+			t.Errorf("mode %v: left %v, %v", mode, left, err)
+		}
+	}
+}
+
+func TestFilesOfAnotherUser(t *testing.T) {
+	t.Parallel()
+	me := uint32(os.Geteuid())
+	if !ours(me) || !ours(0) || ours(me+1) {
+		t.Error("only our own user and root count as ours")
+	}
+	dir := t.TempDir()
+	if _, err := MakeKey(dir); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "helper.key")
+	nobody := func(uint32) bool { return false }
+	if _, err := loadKey(dir, nobody); err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "another user") {
+		t.Errorf("the key: %v", err)
+	}
+	if os.Geteuid() != 0 {
+		return // only root can give a file away, and so see that Start asks
+	}
+	const other = 65534
+	if err := os.Chown(file, other, other); err != nil {
+		t.Fatal(err)
+	}
+	s := newSite(t)
+	if _, err := Start(t.Context(), dir, s.url, s.code(t, "cabin")); err == nil || !strings.Contains(err.Error(), "another user") {
+		t.Errorf("a helper with a planted key: %v", err)
+	}
+	if _, err := LoadKey(dir); err == nil {
+		t.Error("a key of somebody who does not even have the folder")
+	}
+	if err := os.Chown(dir, other, other); err != nil { // the server runs as that user, and root types a command
+		t.Fatal(err)
+	}
+	if _, err := LoadKey(dir); err != nil {
+		t.Errorf("root beside the server of another user: %v", err)
+	}
+	if _, err := Start(t.Context(), dir, s.url, s.code(t, "cabin")); err == nil || !strings.Contains(err.Error(), "another user") {
+		t.Errorf("a helper in the folder of another user: %v", err)
+	}
+	there := t.TempDir()
+	if err := (Saved{Manager: s.url, Key: make([]byte, 32)}).save(there); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{there, filepath.Join(there, "manager.json")} {
+		if err := os.Chown(path, other, other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Load(there); err == nil || !strings.Contains(err.Error(), "another user") {
+		t.Errorf("a planted manager.json: %v", err)
 	}
 }

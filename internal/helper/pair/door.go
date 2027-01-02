@@ -1,7 +1,9 @@
 package pair
 
 import (
+	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -11,16 +13,24 @@ const (
 	maxPerAddress = 4
 	maxWrong      = 5 // then the address pauses
 	pauseTime     = time.Minute
-	maxAddresses  = 1000 // with wrong codes that are remembered
+	forgetTime    = 15 * time.Minute // without a wrong code, all earlier ones are forgotten
+	maxAddresses  = 1000             // with wrong codes that are remembered
 )
 
-// door decides who may try to pair. All of it is in memory: a restart forgives.
+// door limits how many pair at the same time, and counts wrong codes. All of it is in memory: a restart forgives.
 // Addresses are blocks, see block.
 type door struct {
 	mu      sync.Mutex
-	total   int
-	running map[netip.Prefix]int
+	places  []*place // the oldest first
 	guesses map[netip.Prefix]guesses
+}
+
+// place belongs to one pairing that runs.
+type place struct {
+	from    netip.Prefix
+	drop    func() // ends the pairing
+	asked   bool   // its whole question is here, so it is as good as done
+	dropped bool
 }
 
 type guesses struct {
@@ -29,9 +39,16 @@ type guesses struct {
 	until time.Time // end of the pause; zero without one
 }
 
-func newDoor() *door {
-	return &door{running: map[netip.Prefix]int{}, guesses: map[netip.Prefix]guesses{}}
-}
+// verdict is what a wrong code leads to.
+type verdict int
+
+const (
+	counted verdict = iota
+	pauseBegins
+	paused
+)
+
+func newDoor() *door { return &door{guesses: map[netip.Prefix]guesses{}} }
 
 // block is what counts as one address. In IPv6 one customer has at least a /64, so that is one.
 func block(a netip.Addr) netip.Prefix {
@@ -44,47 +61,74 @@ func block(a netip.Addr) netip.Prefix {
 	return p
 }
 
-// enter lets a caller in, until leave is called.
-func (d *door) enter(from netip.Prefix, now time.Time) (leave func(), err error) {
+// enter gives a caller a place, until leave is called. If all are taken, the oldest caller that has not asked yet
+// must go: otherwise a few that say nothing would keep everybody out. drop ends the pairing in that case.
+func (d *door) enter(from netip.Prefix, drop func()) (*place, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	same := 0
+	for _, p := range d.places {
+		if p.from == from {
+			same++
+		}
+	}
+	if same >= maxPerAddress && !d.dropOldest(func(p *place) bool { return p.from == from }) ||
+		len(d.places) >= maxPairings && !d.dropOldest(func(*place) bool { return true }) {
+		return nil, ErrBusy
+	}
+	p := &place{from: from, drop: drop}
+	d.places = append(d.places, p)
+	return p, nil
+}
+
+func (d *door) dropOldest(which func(*place) bool) bool {
+	i := slices.IndexFunc(d.places, func(p *place) bool { return !p.asked && which(p) })
+	if i < 0 {
+		return false
+	}
+	d.places[i].dropped = true
+	d.places[i].drop()
+	d.places = slices.Delete(d.places, i, i+1)
+	return true
+}
+
+// asks keeps a place from being given away while its question is answered. It is false if that is too late.
+func (d *door) asks(p *place) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p.asked = !p.dropped
+	return p.asked
+}
+
+func (d *door) leave(p *place) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.places = slices.DeleteFunc(d.places, func(other *place) bool { return other == p })
+}
+
+// wrong counts a wrong code. During a pause nothing more is counted.
+func (d *door) wrong(from netip.Prefix, now time.Time) verdict {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if now.Before(d.guesses[from].until) {
-		return nil, ErrPaused
+		return paused
 	}
-	if d.total >= maxPairings || d.running[from] >= maxPerAddress {
-		return nil, ErrBusy
-	}
-	d.total++
-	d.running[from]++
-	return func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		d.total--
-		if d.running[from]--; d.running[from] == 0 {
-			delete(d.running, from)
-		}
-	}, nil
-}
-
-func (d *door) paused(from netip.Prefix, now time.Time) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return now.Before(d.guesses[from].until)
-}
-
-// wrong counts a wrong code.
-func (d *door) wrong(from netip.Prefix, now time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	maps.DeleteFunc(d.guesses, func(_ netip.Prefix, g guesses) bool { return now.Sub(g.last) >= forgetTime })
 	g, known := d.guesses[from]
 	if !known && len(d.guesses) >= maxAddresses {
 		d.forgetOldest()
 	}
 	g.last = now
-	if g.wrong++; g.wrong >= maxWrong {
+	g.wrong++
+	begins := g.wrong >= maxWrong
+	if begins {
 		g.wrong, g.until = 0, now.Add(pauseTime)
 	}
 	d.guesses[from] = g
+	if begins {
+		return pauseBegins
+	}
+	return counted
 }
 
 func (d *door) forgetOldest() {

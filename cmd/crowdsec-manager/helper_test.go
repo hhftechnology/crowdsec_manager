@@ -69,7 +69,7 @@ func TestHelperCommands(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(there, "manager.db")); err == nil {
 		t.Error("the helper made a database")
 	}
-	if code, out, bad := command(t, dir, "helper", "list"); code != 0 || !regexp.MustCompile(`(?m)^1 +cabin +\S+ \S+ +never$`).MatchString(out) {
+	if code, out, bad := command(t, dir, "helper", "list"); code != 0 || !regexp.MustCompile(`(?m)^1 +cabin +[a-z2-7]{8} +\S+ \S+ +never$`).MatchString(out) {
 		t.Errorf("the list: %d, %q, %q", code, out, bad)
 	}
 	if code, _, bad := command(t, dir, "helper", "code", "cabin"); code != 1 || !strings.Contains(bad, "already has this name") {
@@ -135,8 +135,34 @@ func TestHelperWrongUse(t *testing.T) {
 			t.Errorf("a bad %s left %v, %v", name, left, err)
 		}
 	}
+	for _, environ := range [][]string{{"CSM_HELPER_SERVER=https://a"}, {"CSM_HELPER_CODE=" + good}} {
+		var out, bad bytes.Buffer
+		if code := run(context.Background(), []string{"helper"}, environ, &out, &bad); code != 2 || strings.Contains(bad.String(), good) {
+			t.Errorf("only one setting: %d, %q", code, bad.String())
+		}
+	}
 	var out, bad bytes.Buffer
 	if code := run(context.Background(), []string{"helper", "list"}, []string{"CSM_ADDR=nonsense"}, &out, &bad); code != 1 || !strings.Contains(bad.String(), "CSM_ADDR") {
 		t.Errorf("bad settings: %d, %q", code, bad.String())
+	}
+}
+
+// Everybody on a machine can read a command line, but not the settings of a program.
+func TestHelperFromTheEnvironment(t *testing.T) {
+	dir, address := managerFolder(t)
+	_, text, _ := command(t, dir, "helper", "code", "cabin")
+	secret := codeText.FindString(text)
+	environ := []string{"CSM_DATA=" + filepath.Join(t.TempDir(), "data"), "CSM_HELPER_SERVER=http://127.0.0.1:1", "CSM_HELPER_CODE=" + secret}
+	for _, step := range []struct {
+		args []string
+		want string
+	}{{[]string{"helper", "--server", address}, "Paired with"}, {[]string{"helper"}, "Already paired"}} { // what is typed counts more
+		var out, bad bytes.Buffer
+		if code := run(context.Background(), step.args, environ, &out, &bad); code != 0 || !strings.Contains(out.String(), step.want) {
+			t.Errorf("%q: %d, %q, %q", step.args, code, out.String(), bad.String())
+		}
+	}
+	if !strings.Contains(usage, "CSM_HELPER_SERVER") || !strings.Contains(usage, "CSM_HELPER_CODE") {
+		t.Error("the usage does not name the settings")
 	}
 }

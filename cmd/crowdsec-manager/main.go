@@ -33,6 +33,9 @@ Commands:
 
 On the other machine:
   helper --server <address> --code <code>   pair this machine with the manager
+
+  Everybody on that machine can read a command line while it runs. To avoid that, set CSM_HELPER_SERVER and
+  CSM_HELPER_CODE instead, and run only: helper
 `
 
 func main() {
@@ -108,7 +111,7 @@ func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeW
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
-	mux.Handle("GET /helper/pair", pair.NewManager(ctx, db, key, cfg.Caller, log))
+	mux.Handle("GET /helper/pair", pair.NewManager(ctx, db, key, cfg.Callers(log), log))
 	return platform.Serve(ctx, cfg.Addr, mux, func(a net.Addr) {
 		log.Info("listening", "address", a.String())
 		// Not before: each start takes the key from a manager that already runs. One that is started

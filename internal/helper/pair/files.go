@@ -22,10 +22,44 @@ const (
 	maxSaved  = 64 << 10
 )
 
-// LoadKey reads our own key from the data folder. The error is fs.ErrNotExist if there is none yet.
-func LoadKey(dir string) (ed25519.PrivateKey, error) {
+// LoadKey reads the manager's key from its data folder. The error is fs.ErrNotExist if there is none yet.
+func LoadKey(dir string) (ed25519.PrivateKey, error) { return loadKey(dir, ownerOf(dir)) }
+
+// MakeKey reads the manager's key, and makes it first if there is none. Starts at the same time get the same key.
+func MakeKey(dir string) (ed25519.PrivateKey, error) { return makeKey(dir, ownerOf(dir)) }
+
+// ours accepts files of our own user and of root, who can change everything anyway.
+func ours(uid uint32) bool { return uid == 0 || int64(uid) == int64(os.Geteuid()) }
+
+// ownerOf also accepts files of the user who has the folder: root may type a command beside a server that runs
+// as another user. A helper is stricter, because its folder is often made by hand.
+func ownerOf(dir string) func(uid uint32) bool {
+	return func(uid uint32) bool {
+		info, err := os.Stat(dir)
+		return ours(uid) || err == nil && owner(info) == uid
+	}
+}
+
+func owner(info fs.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }
+
+// checkFolder refuses a data folder where others can put files in the place of ours. A missing one is fine.
+func checkFolder(dir string) error {
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("other people can change files in the data folder %s; if nobody did, run: chmod go-w %s", dir, dir)
+	}
+	return nil
+}
+
+func loadKey(dir string, trust func(uid uint32) bool) (ed25519.PrivateKey, error) {
 	path := filepath.Join(dir, keyFile)
-	seed, err := readPrivate(path, ed25519.SeedSize)
+	seed, err := readPrivate(path, ed25519.SeedSize, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -35,9 +69,8 @@ func LoadKey(dir string) (ed25519.PrivateKey, error) {
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
-// MakeKey reads our own key, and makes it first if there is none. Starts at the same time get the same key.
-func MakeKey(dir string) (ed25519.PrivateKey, error) {
-	key, err := LoadKey(dir)
+func makeKey(dir string, trust func(uid uint32) bool) (ed25519.PrivateKey, error) {
+	key, err := loadKey(dir, trust)
 	if !errors.Is(err, fs.ErrNotExist) {
 		return key, err
 	}
@@ -50,7 +83,7 @@ func MakeKey(dir string) (ed25519.PrivateKey, error) {
 	if err := writePrivate(filepath.Join(dir, keyFile), seed, os.Link); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
-	return LoadKey(dir)
+	return loadKey(dir, trust)
 }
 
 // Saved is what a helper remembers about its manager.
@@ -69,7 +102,7 @@ type savedText struct {
 // Load reads what this helper remembers. The error is fs.ErrNotExist if it was never paired.
 func Load(dir string) (Saved, error) {
 	path := filepath.Join(dir, savedFile)
-	text, err := readPrivate(path, maxSaved)
+	text, err := readPrivate(path, maxSaved, ours)
 	if err != nil {
 		return Saved{}, err
 	}
@@ -97,7 +130,7 @@ func (s Saved) save(dir string) error {
 }
 
 // readPrivate reads a small file that nobody else may read or change. One byte above most shows that it is longer.
-func readPrivate(path string, most int64) ([]byte, error) {
+func readPrivate(path string, most int64, trust func(uid uint32) bool) ([]byte, error) {
 	// Without waiting for somebody to write into a pipe, and without following a link to another file.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, syscall.ELOOP) {
@@ -116,6 +149,9 @@ func readPrivate(path string, most int64) ([]byte, error) {
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("other people can read or change %s; if nobody did, run: chmod 600 %s", path, path)
+	}
+	if !trust(owner(info)) {
+		return nil, fmt.Errorf("%s belongs to another user, who can change it; if that is right, run: chown %d %s", path, os.Geteuid(), path)
 	}
 	return io.ReadAll(io.LimitReader(f, most+1))
 }

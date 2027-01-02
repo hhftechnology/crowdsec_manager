@@ -1,11 +1,28 @@
 package platform
 
 import (
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 )
+
+// Callers is Caller for a server: it says once in the log if a proxy that we were not told about seems to be in
+// front of us. Then all callers look like one, and share its limits.
+func (c Config) Callers(log *slog.Logger) func(*http.Request) netip.Addr {
+	var once sync.Once
+	return func(r *http.Request) netip.Addr {
+		peer, _ := parseCaller(r.RemoteAddr)
+		if r.Header.Get("X-Forwarded-For") != "" && !c.trusts(peer) {
+			once.Do(func() {
+				log.Warn("a caller sent X-Forwarded-For, which is ignored; if this address is your reverse proxy, add it to CSM_TRUSTED_PROXIES", "address", peer)
+			})
+		}
+		return c.Caller(r)
+	}
+}
 
 // Caller says which address a request came from. What a header claims counts only if one of our own proxies
 // sent it: each proxy adds the address it was called from at the end, and all before that can be invented.
