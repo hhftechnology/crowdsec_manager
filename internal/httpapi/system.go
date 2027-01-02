@@ -12,7 +12,8 @@ import (
 )
 
 // offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
-// can only list with cscli asks every 5 minutes, so two lost answers and a minute to spare.
+// can only list with cscli asks every 5 minutes, and notes a contact at most once a minute: so one lost
+// answer, with the next try and a minute to spare.
 const offlineAfter = 11 * time.Minute
 
 // Build says which build this is.
@@ -51,7 +52,10 @@ type System struct {
 	}
 	// State is what the ban worker of a site last told. false when it has told nothing yet.
 	State func(slug string) (banwatch.State, bool)
-	Now   func() time.Time
+	// Started is when the workers started. A contact noted before it is from an earlier run, and says
+	// nothing about now.
+	Started time.Time
+	Now     func() time.Time
 }
 
 // GetVersion says which build this is.
@@ -81,10 +85,11 @@ func (s *System) GetCapabilities(ctx context.Context, _ v1.GetCapabilitiesReques
 	return out, nil
 }
 
-// online: the site answered lately, and its CrowdSec still takes our key.
+// online: the site answered since the start and lately, and its CrowdSec still takes our key.
 func (s *System) online(site store.Site) bool {
 	state, known := s.State(site.Slug)
-	if !known || state == banwatch.StateStopped || site.Seen.IsZero() {
+	// Contacts are stored in whole seconds.
+	if !known || state == banwatch.StateStopped || site.Seen.IsZero() || site.Seen.Before(s.Started.Truncate(time.Second)) {
 		return false
 	}
 	return s.Now().Sub(site.Seen) <= offlineAfter
