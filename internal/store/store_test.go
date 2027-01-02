@@ -106,6 +106,23 @@ func TestV2FolderIsRefused(t *testing.T) {
 	}
 }
 
+func TestRefuseV2OnlyReads(t *testing.T) {
+	dir := t.TempDir()
+	if err := RefuseV2(dir); err != nil {
+		t.Fatalf("an empty folder: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "history.db"), []byte("version 2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := picture(t, dir)
+	if err := RefuseV2(dir); !errors.Is(err, ErrV2Data) || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("got %v, want ErrV2Data naming %s", err, dir)
+	}
+	if after := picture(t, dir); after != before {
+		t.Errorf("the folder changed\nbefore %s\nafter %s", before, after)
+	}
+}
+
 func TestOnlyTheOwnerCanRead(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "manager.db")

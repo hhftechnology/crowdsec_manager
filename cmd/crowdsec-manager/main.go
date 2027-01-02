@@ -18,13 +18,16 @@ import (
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
-// version is set by the release build with -ldflags -X main.version.
+// version and commit are set by the image build with -ldflags -X main.version -X main.commit.
 var version string
+
+var commit string //nolint:gochecknoglobals // set by the linker, like version
 
 const usage = `usage: crowdsec-manager <command>
 
 Commands:
   serve    run the server
+  health   ask the running server whether it answers
   version  say which build this is
 `
 
@@ -48,9 +51,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return serve(ctx, environ, slog.New(slog.NewTextHandler(stderr, nil)))
 	case command == "version" && len(args) == 1:
 		info, _ := debug.ReadBuildInfo()
-		_, _ = fmt.Fprintln(stdout, describeVersion(version, info))
+		_, _ = fmt.Fprintln(stdout, describeVersion(version, commit, info))
 		return 0
-	case command != "" && command != "serve" && command != "version":
+	case command == "health" && len(args) == 1:
+		return healthCheck(ctx, environ, stderr)
+	case command != "" && command != "serve" && command != "version" && command != "health":
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", command)
 	}
 	_, _ = io.WriteString(stderr, usage)
@@ -64,6 +69,10 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 	cfg, err := platform.LoadConfig(environ)
 	if err != nil {
 		log.Error("bad settings", "error", err)
+		return 1
+	}
+	if err := becomeUser(cfg, environ, log); err != nil {
+		log.Error("can't run as the chosen user", "error", err)
 		return 1
 	}
 	if err := serveWith(ctx, cfg, log, siteWorkers); err != nil {
@@ -110,7 +119,7 @@ func health(w http.ResponseWriter, _ *http.Request) {
 }
 
 // describeVersion is the line that the version command prints. info may be nil.
-func describeVersion(override string, info *debug.BuildInfo) string {
+func describeVersion(override, overrideCommit string, info *debug.BuildInfo) string {
 	name, commit := override, "unknown"
 	if info != nil {
 		if name == "" {
@@ -124,6 +133,9 @@ func describeVersion(override string, info *debug.BuildInfo) string {
 	}
 	if name == "" {
 		name = "(devel)"
+	}
+	if overrideCommit != "" {
+		commit = overrideCommit
 	}
 	return fmt.Sprintf("crowdsec-manager %s (commit %s)", name, commit)
 }
