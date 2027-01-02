@@ -29,6 +29,7 @@ Commands:
   helper code [name]               make a code that lets a helper on another machine pair with this manager
   helper list                      show the helpers
   helper remove <name or number>   forget a helper
+  reset-admin [name]               sign everybody out and print a code that sets a new admin password
   version                          say which build this is
 
 On the other machine:
@@ -62,6 +63,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return 0
 	case command == "helper":
 		return helper(ctx, args[1:], environ, stdout, stderr)
+	case command == "reset-admin":
+		return resetAdmin(ctx, args[1:], environ, stdout, stderr)
 	case command != "" && command != "serve" && command != "version":
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", command)
 	}
