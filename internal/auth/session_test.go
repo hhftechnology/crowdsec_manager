@@ -1,0 +1,377 @@
+package auth
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/hhftechnology/crowdsec-manager/internal/store"
+)
+
+func newService(t *testing.T, db *store.DB) *Service {
+	t.Helper()
+	s, err := New(db, slog.New(slog.DiscardHandler), proxies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// withPerson makes a person who can sign in with goodPassword.
+func withPerson(t *testing.T, db *store.DB, name string, role Role) store.Person {
+	t.Helper()
+	hash, err := Hash(goodPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := db.AddPerson(t.Context(), store.Person{Name: name, Role: int(role), Made: time.Now()}, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func signIn(t *testing.T, s *Service, name, password string) string {
+	t.Helper()
+	id, err := s.SignIn(t.Context(), visitor(), name, password)
+	if err != nil {
+		t.Fatalf("sign in as %s: %v", name, err)
+	}
+	return id
+}
+
+func withSession(id string) *http.Request {
+	r := httptest.NewRequest("GET", "/api/v1/me", nil)
+	r.AddCookie(&http.Cookie{Name: "csm_session", Value: id})
+	return r
+}
+
+func withToken(secret string) *http.Request {
+	r := httptest.NewRequest("GET", "/api/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer "+secret)
+	return r
+}
+
+func TestSignInAndOut(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	maya := withPerson(t, db, "Maya", Operator)
+	id := signIn(t, s, "maya", goodPassword)
+	p, ok := s.Who(withSession(id))
+	if !ok || p.ID != maya.ID || p.Name != "Maya" || p.Role != Operator || p.Token != 0 {
+		t.Fatalf("%+v %t", p, ok)
+	}
+	if err := s.SignOut(t.Context(), withSession(id)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Who(withSession(id)); ok {
+		t.Fatal("the session works after signing out")
+	}
+	if err := s.SignOut(t.Context(), httptest.NewRequest("DELETE", "/", nil)); err != nil {
+		t.Fatalf("signing out without a session: %v", err)
+	}
+}
+
+func TestWrongNameAndWrongPasswordLookTheSame(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	if _, err := db.AddPerson(t.Context(), store.Person{Name: "nopassword", Role: 1, Made: time.Now()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	var first error
+	for _, try := range [][2]string{{"maya", "wrong password here"}, {"nobody", goodPassword}, {"nopassword", goodPassword}, {"", ""}} {
+		before := argon.count.Load()
+		_, err := s.SignIn(t.Context(), other(), try[0], try[1])
+		if !errors.Is(err, ErrSignInFailed) {
+			t.Fatalf("%q: %v", try[0], err)
+		}
+		if first == nil {
+			first = err
+		}
+		if err.Error() != first.Error() {
+			t.Errorf("%q: %q, the first said %q", try[0], err, first)
+		}
+		if n := argon.count.Load() - before; n != 1 {
+			t.Errorf("%q: hashed %d times", try[0], n)
+		}
+	}
+}
+
+func TestWaitRefusesTheRightPasswordToo(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	for range 5 {
+		_, _ = s.SignIn(t.Context(), visitor(), "maya", "a wrong password")
+	}
+	before := argon.count.Load()
+	_, err := s.SignIn(t.Context(), visitor(), "maya", goodPassword)
+	w, ok := errors.AsType[*WaitError](err)
+	if !ok || w.Wait <= 0 || w.Wait > time.Minute {
+		t.Fatalf("%v", err)
+	}
+	if argon.count.Load() != before {
+		t.Fatal("a refused try still hashed")
+	}
+	if !strings.Contains(err.Error(), "try again") {
+		t.Fatalf("the answer doesn't say what to do: %v", err)
+	}
+}
+
+func TestSignInMemory(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		var m runtime.MemStats
+		for {
+			runtime.ReadMemStats(&m)
+			if m.HeapAlloc > peak.Load() {
+				peak.Store(m.HeapAlloc)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Go(func() {
+			r := netAddr(i)
+			if _, err := s.SignIn(t.Context(), r, "maya", goodPassword); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	close(stop)
+	<-watched
+	if grew := int64(peak.Load()) - int64(before.HeapAlloc); grew > 40<<20 {
+		t.Fatalf("the heap grew by %d MB", grew>>20)
+	} else {
+		t.Logf("the heap grew by at most %d MB", grew>>20)
+	}
+}
+
+func TestSessionEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := openDB(t, t.TempDir())
+		s := newService(t, db)
+		withPerson(t, db, "maya", Viewer)
+		day := 24 * time.Hour
+
+		// Each look at a session is a use, so each of these is looked at only on the days that count.
+		once := signIn(t, s, "maya", goodPassword)
+		never := signIn(t, s, "maya", goodPassword)
+		daily := signIn(t, s, "maya", goodPassword)
+		for d := 1; d < 30; d++ {
+			time.Sleep(day)
+			if _, ok := s.Who(withSession(daily)); !ok {
+				t.Fatalf("a session used every day ended on day %d", d)
+			}
+			switch d {
+			case 6:
+				if _, ok := s.Who(withSession(once)); !ok {
+					t.Fatal("a session unused for 6 days ended")
+				}
+			case 8:
+				if _, ok := s.Who(withSession(never)); ok {
+					t.Fatal("a session unused for 8 days works")
+				}
+			case 14:
+				if _, ok := s.Who(withSession(once)); ok {
+					t.Fatal("a session unused since day 6 works on day 14")
+				}
+			}
+		}
+		time.Sleep(day + time.Second)
+		if _, ok := s.Who(withSession(daily)); ok {
+			t.Fatal("a session works after 30 days in all")
+		}
+	})
+}
+
+func TestRoleChangeCountsAtOnce(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	maya := withPerson(t, db, "maya", Admin)
+	id := signIn(t, s, "maya", goodPassword)
+	if p, _ := s.Who(withSession(id)); p.Role != Admin {
+		t.Fatalf("%+v", p)
+	}
+	if err := db.SetRole(t.Context(), maya.ID, int(Viewer)); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := s.Who(withSession(id)); !ok || p.Role != Viewer {
+		t.Fatalf("the next request still has the old role: %+v", p)
+	}
+}
+
+func TestTokens(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	maya := Person{ID: 1, Name: "maya", Role: Admin}
+	secret, tok, err := s.MakeToken(t.Context(), maya, "grafana", Viewer)
+	if err != nil || !strings.HasPrefix(secret, "csm_") || len(secret) != 47 || tok.Name != "grafana" || tok.By != "maya" {
+		t.Fatalf("%q %+v %v", secret, tok, err)
+	}
+	p, ok := s.Who(withToken(secret))
+	if !ok || p.Role != Viewer || p.Name != "grafana" || p.Token != tok.ID || p.ID != 0 {
+		t.Fatalf("%+v %t", p, ok)
+	}
+	list, err := s.Tokens(t.Context(), 0, 200)
+	if err != nil || len(list) != 1 || list[0].ID != tok.ID {
+		t.Fatalf("%+v %v", list, err)
+	}
+	for name, role := range map[string]Role{"": Viewer, "x": 0, "y": 4} {
+		if _, _, err := s.MakeToken(t.Context(), maya, name, role); !errors.Is(err, ErrBadToken) {
+			t.Errorf("%q %d: %v", name, role, err)
+		}
+	}
+	if err := s.DeleteToken(t.Context(), tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Who(withToken(secret)); ok {
+		t.Fatal("a deleted token works")
+	}
+}
+
+func TestWhoRefusesWhatItCantRead(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	id := signIn(t, s, "maya", goodPassword)
+	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	bad := []*http.Request{
+		httptest.NewRequest("GET", "/", nil),
+		withSession(""), withSession("x"), withSession(id + "A"), withSession(id[:len(id)-1] + "!"),
+		withToken(""), withToken(strings.TrimPrefix(secret, "csm_")), withToken("csm_" + id), withToken(secret + "A"),
+	}
+	basic := withToken(secret)
+	basic.Header.Set("Authorization", "Basic "+secret)
+	bad = append(bad, basic)
+	// A wrong header is not made up for by a right cookie.
+	both := withSession(id)
+	both.Header.Set("Authorization", "Bearer nonsense")
+	bad = append(bad, both)
+	for i, r := range bad {
+		if p, ok := s.Who(r); ok {
+			t.Errorf("request %d is let in as %+v", i, p)
+		}
+	}
+}
+
+func TestCookie(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	r := httptest.NewRequest("POST", "/api/v1/session", nil)
+	r.RemoteAddr = "203.0.113.5:4000"
+	c := s.Cookie(r, "the-id")
+	if c.Name != "csm_session" || c.Value != "the-id" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge != 30*24*3600 {
+		t.Fatalf("%+v", c)
+	}
+	r.RemoteAddr = "192.168.1.20:4000"
+	if c := s.Cookie(r, "the-id"); c.Secure {
+		t.Fatal("Secure over plain HTTP at home: the browser would drop it")
+	}
+	if c := s.EndCookie(r); c.Name != "csm_session" || c.MaxAge >= 0 || c.Value != "" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestStolenDatabaseHoldsNoKeys(t *testing.T) {
+	dir := t.TempDir()
+	db := openDB(t, dir)
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	id := signIn(t, s, "maya", goodPassword)
+	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	if _, ok := s.Who(withSession(id)); !ok {
+		t.Fatal("the session doesn't work")
+	}
+	var files []byte
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := os.ReadFile(path)
+			files = append(files, b...)
+		}
+		return nil
+	})
+	rawID, _ := base64.RawURLEncoding.DecodeString(id)
+	rawToken, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(secret, "csm_"))
+	for name, key := range map[string][]byte{"session": []byte(id), "session bytes": rawID, "token": []byte(secret), "token bytes": rawToken, "password": []byte(goodPassword)} {
+		if len(key) < 20 {
+			t.Fatalf("%s: too short to test", name)
+		}
+		if bytes.Contains(files, key) {
+			t.Errorf("the %s is in the files", name)
+		}
+	}
+}
+
+func netAddr(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}) }
+
+func TestVisitorBehindAProxy(t *testing.T) {
+	s := newService(t, openDB(t, t.TempDir()))
+	r := httptest.NewRequest("POST", "/api/v1/session", nil)
+	r.RemoteAddr = "10.0.0.2:443"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := s.Visitor(r); got != visitor() {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestBrokenDatabaseLetsNobodyIn(t *testing.T) {
+	db, err := store.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	id := signIn(t, s, "maya", goodPassword)
+	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Who(withSession(id)); ok {
+		t.Error("a session is taken without the database")
+	}
+	if _, ok := s.Who(withToken(secret)); ok {
+		t.Error("a token is taken without the database")
+	}
+	if _, err := s.SignIn(t.Context(), visitor(), "maya", goodPassword); err == nil || errors.Is(err, ErrSignInFailed) {
+		t.Errorf("sign-in without the database: %v", err)
+	}
+	if _, err := s.Start(t.Context(), Person{ID: 1}); err == nil {
+		t.Error("a session was started without the database")
+	}
+	if _, _, err := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "x", Viewer); err == nil {
+		t.Error("a token was made without the database")
+	}
+	if _, err := NewSetup(t.Context(), db, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("a setup started without the database")
+	}
+}
