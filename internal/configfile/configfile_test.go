@@ -38,7 +38,7 @@ func TestWrite(t *testing.T) {
 					}
 					return nil
 				}}
-				err := e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), app.steps())
+				err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
 				app.did(tc.calls...)
 				want := "new"
 				if tc.undone {
@@ -66,7 +66,7 @@ func TestWrite(t *testing.T) {
 func TestChangedBySomeoneElse(t *testing.T) {
 	e, path, folder := setup(t)
 	app, d := &tool{t: t, path: path}, &disk{}
-	err := e.Write(t.Context(), d, path, Version([]byte("what I saw")), []byte("new"), app.steps())
+	err := e.Write(t.Context(), on(d, path), Version([]byte("what I saw")), []byte("new"), app.steps())
 	if !errors.Is(err, ErrChanged) {
 		t.Errorf("err = %v, want ErrChanged", err)
 	}
@@ -100,7 +100,7 @@ func TestDiesAfterReload(t *testing.T) {
 			}
 			return nil
 		}
-		err := e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), app.steps())
+		err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
 		if rb := rollback(t, err); !rb.Undone || !errors.Is(err, errBoom) {
 			t.Errorf("err = %v", err)
 		}
@@ -122,7 +122,7 @@ func TestHealthIsWatchedForFourSeconds(t *testing.T) {
 			}
 			return nil
 		}}
-		if err := e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), app.steps()); err != nil {
+		if err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps()); err != nil {
 			t.Fatal(err)
 		}
 		if want := []time.Duration{0, 2 * time.Second, 4 * time.Second}; !slices.Equal(at, want) {
@@ -152,7 +152,7 @@ func TestPageClosedDuringUndo(t *testing.T) {
 					}
 					return nil
 				}}
-				err := e.Write(ctx, &disk{}, path, Version([]byte("old")), []byte("new"), app.steps())
+				err := e.Write(ctx, on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
 				if rb := rollback(t, err); !rb.Undone {
 					t.Errorf("err = %v, want a finished undo", err)
 				}
@@ -180,7 +180,7 @@ func TestUndoEnds(t *testing.T) {
 			return ctx.Err()
 		}
 		start := time.Now()
-		rb := rollback(t, e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), st))
+		rb := rollback(t, e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), st))
 		if rb.Undone || !errors.Is(rb, context.DeadlineExceeded) || time.Since(start) != 5*time.Minute {
 			t.Errorf("after %v: %v", time.Since(start), rb)
 		}
@@ -217,7 +217,7 @@ func TestUndoFailsToo(t *testing.T) {
 					}
 					return nil
 				}}
-				err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps())
+				err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
 				rb := rollback(t, err)
 				if rb.Undone || !errors.Is(err, errBoom) || !errors.Is(err, gone) {
 					t.Errorf("err = %#v, want both causes and Undone false", rb)
@@ -266,7 +266,7 @@ func TestWriteFails(t *testing.T) {
 					},
 				}
 				app := &tool{t: t, path: path}
-				err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps())
+				err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
 				rb, isRollback := errors.AsType[*RollbackError](err)
 				if !errors.Is(err, errBoom) || isRollback != tc.rollback {
 					t.Errorf("err = %#v", err)
@@ -288,7 +288,7 @@ func TestChangedJustBeforeTheWrite(t *testing.T) {
 	e, path, _ := setup(t)
 	d := &disk{beforeWrite: func(int, string) error { put(t, path, "theirs"); return nil }}
 	app := &tool{t: t, path: path}
-	err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps())
+	err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
 	if _, isRollback := errors.AsType[*RollbackError](err); !errors.Is(err, ErrChanged) || isRollback {
 		t.Errorf("err = %v, want only ErrChanged", err)
 	}
@@ -316,7 +316,7 @@ func TestChangedJustBeforeTheUndo(t *testing.T) {
 					}
 					return nil
 				}}
-				rb := rollback(t, e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps()))
+				rb := rollback(t, e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps()))
 				want, kept := "old", []string{"old", "theirs 1"}
 				if times > 1 {
 					want, kept = "theirs 3", []string{"old", "theirs 1", "theirs 2"}
@@ -334,6 +334,10 @@ func TestChangedJustBeforeTheUndo(t *testing.T) {
 
 // The line breaks during the write, so nobody can say which file is there.
 func TestMachineIsGoneAfterTheWrite(t *testing.T) {
+	synctest.Test(t, machineIsGone)
+}
+
+func machineIsGone(t *testing.T) {
 	e, path, _ := setup(t)
 	d := &disk{
 		beforeRead: func(n int) error {
@@ -344,7 +348,7 @@ func TestMachineIsGoneAfterTheWrite(t *testing.T) {
 		},
 		beforeWrite: func(int, string) error { return errBoom },
 	}
-	err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
+	err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
 	if rb := rollback(t, err); rb.Undone || rb.Step != "write" || read(t, rb.Backup) != "old" {
 		t.Errorf("err = %#v", rb)
 	}
@@ -362,7 +366,7 @@ func TestNotDurable(t *testing.T) {
 				}
 				return nil
 			}}
-			err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps())
+			err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
 			rb, isRollback := errors.AsType[*RollbackError](err)
 			if !errors.Is(err, host.ErrNotDurable) || isRollback == healthy || (isRollback && !rb.Undone) {
 				t.Errorf("healthy %v: err = %v", healthy, err)
@@ -386,7 +390,7 @@ func TestUndoKeepsTheTextOfSomeoneElse(t *testing.T) {
 			}
 			return nil
 		}
-		err := e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), app.steps())
+		err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
 		if rb := rollback(t, err); !rb.Undone || read(t, rb.Backup) != "old" {
 			t.Errorf("err = %#v", rb)
 		}
@@ -402,7 +406,7 @@ func TestUndoKeepsTheTextOfSomeoneElse(t *testing.T) {
 func TestUnreadable(t *testing.T) {
 	e, path, _ := setup(t)
 	d := &disk{beforeRead: func(int) error { return host.ErrNotFound }}
-	err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
+	err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
 	if !errors.Is(err, host.ErrNotFound) || d.writes != 0 {
 		t.Errorf("err = %v, %d writes", err, d.writes)
 	}
@@ -421,7 +425,7 @@ func TestSomeoneElseUndidItFirst(t *testing.T) {
 			}
 			return nil
 		}
-		err := e.Write(t.Context(), d, path, Version([]byte("old")), []byte("new"), app.steps())
+		err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
 		if rb := rollback(t, err); !rb.Undone || d.writes != 1 {
 			t.Errorf("err = %v, %d writes", err, d.writes)
 		}
@@ -434,6 +438,10 @@ func TestSomeoneElseUndidItFirst(t *testing.T) {
 
 // A text that can't be kept is not written over.
 func TestNoRoomForTheTextOfSomeoneElse(t *testing.T) {
+	synctest.Test(t, noRoom)
+}
+
+func noRoom(t *testing.T) {
 	e, path, folder := setup(t)
 	app := &tool{t: t, path: path, fail: func(string, string) error {
 		put(t, path, "theirs")
@@ -444,7 +452,7 @@ func TestNoRoomForTheTextOfSomeoneElse(t *testing.T) {
 		}
 		return errBoom
 	}}
-	err := e.Write(t.Context(), &disk{}, path, Version([]byte("old")), []byte("new"), app.steps())
+	err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
 	if rb := rollback(t, err); rb.Undone || read(t, path) != "theirs" {
 		t.Errorf("err = %v, file = %q", err, read(t, path))
 	}
@@ -463,7 +471,7 @@ func TestThisMachine(t *testing.T) {
 		machine := host.Target{Host: h, Name: "app.service"}
 		e := site(t, NewEditors(filepath.Join(t.TempDir(), "files")), "harbor")
 		app := &tool{t: t, path: path}
-		if err := e.Write(t.Context(), machine, path, Version([]byte("old")), []byte("new"), app.steps()); err != nil {
+		if err := e.Write(t.Context(), on(machine, path), Version([]byte("old")), []byte("new"), app.steps()); err != nil {
 			t.Fatal(err)
 		}
 		app.fail = func(step, text string) error {
@@ -472,7 +480,7 @@ func TestThisMachine(t *testing.T) {
 			}
 			return nil
 		}
-		err = e.Write(t.Context(), machine, path, Version([]byte("new")), []byte("worse"), app.steps())
+		err = e.Write(t.Context(), on(machine, path), Version([]byte("new")), []byte("worse"), app.steps())
 		if rb := rollback(t, err); !rb.Undone {
 			t.Error(err)
 		}
@@ -481,4 +489,159 @@ func TestThisMachine(t *testing.T) {
 			t.Errorf("file = %q with mode %v, %v; want new with 640", read(t, path), info.Mode(), err)
 		}
 	})
+}
+
+// The undo worked, but while its health is watched somebody saves another text.
+func TestChangedAfterTheUndo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, path, _ := setup(t)
+		app := &tool{t: t, path: path, fail: func(step, text string) error {
+			if step == "health" && text == "new" {
+				return errBoom
+			}
+			if step == "health" && text == "old" {
+				put(t, path, "theirs")
+			}
+			return nil
+		}}
+		err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
+		if rb := rollback(t, err); rb.Undone || !errors.Is(err, ErrReplaced) || read(t, path) != "theirs" {
+			t.Errorf("err = %v, file = %q; the old file is not in place", err, read(t, path))
+		}
+	})
+}
+
+// All steps went well, but with the text of somebody else. That is no success, and no reason to undo.
+func TestReplacedBeforeTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, path, _ := setup(t)
+		app := &tool{t: t, path: path, fail: func(step, _ string) error {
+			if step == "check" {
+				put(t, path, "theirs")
+			}
+			return nil
+		}}
+		err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
+		_, isRollback := errors.AsType[*RollbackError](err)
+		if !errors.Is(err, ErrReplaced) || isRollback || read(t, path) != "theirs" {
+			t.Errorf("err = %v, file = %q", err, read(t, path))
+		}
+	})
+}
+
+// A short break in the line must not leave a site with the broken file.
+func TestUndoTriesAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		read, before, after int // the call that fails
+		writes              int
+	}{
+		"look fails":             {read: 2, writes: 2},
+		"write fails":            {before: 2, writes: 3},
+		"answer of it is lost":   {after: 2, writes: 2},
+		"last look at the start": {read: 5, writes: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, path, _ := setup(t)
+				failAt := func(at int) func(int) error {
+					return func(n int) error {
+						if n == at {
+							return host.ErrNotAllowed
+						}
+						return nil
+					}
+				}
+				before := failAt(tc.before)
+				d := &disk{beforeRead: failAt(tc.read), afterWrite: failAt(tc.after),
+					beforeWrite: func(n int, _ string) error { return before(n) }}
+				app := &tool{t: t, path: path, fail: func(step, text string) error {
+					if step == "health" && text == "new" {
+						return errBoom
+					}
+					return nil
+				}}
+				err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), app.steps())
+				if rb := rollback(t, err); !rb.Undone || read(t, path) != "old" || d.writes != tc.writes {
+					t.Errorf("err = %v, file = %q, %d writes", err, read(t, path), d.writes)
+				}
+				app.did("check new", "reload new", "health new", "reload old", "health old", "health old", "health old")
+			})
+		})
+	}
+}
+
+func TestPageClosedDuringTheWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, path, _ := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		d := &disk{afterWrite: func(n int) error {
+			if n == 1 {
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		}}
+		app := &tool{t: t, path: path}
+		err := e.Write(ctx, on(d, path), Version([]byte("old")), []byte("new"), app.steps())
+		if rb := rollback(t, err); !rb.Undone || read(t, path) != "old" {
+			t.Errorf("err = %v, file = %q", err, read(t, path))
+		}
+	})
+}
+
+func TestPageClosedBetweenTwoLooksAtTheHealth(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, path, _ := setup(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		app := &tool{t: t, path: path}
+		err := e.Write(ctx, on(&disk{}, path), Version([]byte("old")), []byte("new"), app.steps())
+		if rb := rollback(t, err); !rb.Undone || rb.Step != "health check" || read(t, path) != "old" {
+			t.Errorf("err = %v, file = %q", err, read(t, path))
+		}
+		app.did("check new", "reload new", "health new", "reload old", "health old", "health old", "health old")
+	})
+}
+
+// Somebody else saved exactly our text. It is theirs, so it stays.
+func TestSameTextFromSomeoneElse(t *testing.T) {
+	e, path, _ := setup(t)
+	d := &disk{beforeWrite: func(int, string) error { put(t, path, "new"); return nil }}
+	err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
+	if _, isRollback := errors.AsType[*RollbackError](err); !errors.Is(err, ErrChanged) || isRollback || read(t, path) != "new" {
+		t.Errorf("err = %v, file = %q", err, read(t, path))
+	}
+}
+
+func TestDeletedJustBeforeTheWrite(t *testing.T) {
+	e, path, _ := setup(t)
+	d := &disk{beforeWrite: func(int, string) error { return os.Remove(path) }}
+	err := e.Write(t.Context(), on(d, path), Version([]byte("old")), []byte("new"), (&tool{t: t, path: path}).steps())
+	if _, isRollback := errors.AsType[*RollbackError](err); !errors.Is(err, ErrChanged) || isRollback {
+		t.Errorf("err = %v, want only ErrChanged", err)
+	}
+}
+
+// A tool or a machine that never answers must not keep the site locked for ever.
+func TestStepHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, path, _ := setup(t)
+		st := (&tool{t: t, path: path}).steps()
+		st.Check = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		start := time.Now()
+		rb := rollback(t, e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), st))
+		if !rb.Undone || rb.Step != "check" || time.Since(start) != 10*time.Minute {
+			t.Errorf("after %v: %v", time.Since(start), rb)
+		}
+	})
+}
+
+func TestStepMissing(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	for _, st := range []Steps{{Reload: ok, Health: ok}, {Check: ok, Health: ok}, {Check: ok, Reload: ok}} {
+		e, path, _ := setup(t)
+		if err := e.Write(t.Context(), on(&disk{}, path), Version([]byte("old")), []byte("new"), st); err == nil || read(t, path) != "old" {
+			t.Errorf("err = %v, file = %q; want it refused before the write", err, read(t, path))
+		}
+	}
 }

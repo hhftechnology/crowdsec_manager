@@ -15,7 +15,7 @@ import (
 
 var errBoom = errors.New("boom")
 
-// disk is a machine whose files lie in the test's own folder. It keeps the promises of host.Host.
+// disk is a machine whose files lie in the test's own folder. It gives the errors that host.Host promises.
 type disk struct {
 	beforeWrite func(n int, data string) error // nil is no trouble; n counts from 1
 	afterWrite  func(n int) error
@@ -34,7 +34,11 @@ func (d *disk) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(path)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = host.ErrNotFound
+	}
+	return b, err
 }
 
 func (d *disk) WriteFile(ctx context.Context, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
@@ -47,12 +51,12 @@ func (d *disk) WriteFile(ctx context.Context, path string, data []byte, mode fs.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if now, err := os.ReadFile(path); err != nil || seen == nil || *seen != sha256.Sum256(now) {
+		return errors.Join(host.ErrChanged, err)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
-	}
-	if now, err := os.ReadFile(path); err != nil || seen != nil && *seen != sha256.Sum256(now) {
-		return errors.Join(host.ErrChanged, err)
 	}
 	if mode == 0 {
 		mode = info.Mode().Perm()
@@ -130,6 +134,9 @@ func site(t *testing.T, all *Editors, slug string) *Editor {
 	}
 	return e
 }
+
+// on is the file at path on d.
+func on(d Files, path string) File { return File{Files: d, Target: "app", Path: path} }
 
 // backups returns the texts kept for harbor, oldest first.
 func backups(t *testing.T, folder string) []string {

@@ -26,9 +26,10 @@ func NewEditors(folder string) *Editors {
 	return &Editors{folder: folder, sites: map[string]*Editor{}}
 }
 
-// Site returns the one Editor of a site. The slug becomes the name of a folder.
+// Site returns the one Editor of a site. The slug becomes the name of a folder, so it has 1 to 63
+// small letters, digits and hyphens. Ask only for sites that exist, because an Editor is never dropped.
 func (e *Editors) Site(slug string) (*Editor, error) {
-	if slug == "." || !filepath.IsLocal(slug) || strings.ContainsAny(slug, "/\\\x00") {
+	if slug == "" || len(slug) > 63 || strings.Trim(slug, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return nil, fmt.Errorf("site %q can't be the name of a folder", slug)
 	}
 	e.mu.Lock()

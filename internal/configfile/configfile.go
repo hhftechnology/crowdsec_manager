@@ -19,8 +19,10 @@ import (
 const (
 	healthTries = 3
 	healthPause = 2 * time.Second
-	undoTime    = 5 * time.Minute // more than the longest restart; then the site is free again
+	changeTime  = 10 * time.Minute // for the way forward
+	undoTime    = 5 * time.Minute  // and for the way back; then the site is free again
 	undoTries   = 3
+	undoPause   = 2 * time.Second
 	lookTime    = 30 * time.Second
 	keepMode    = fs.FileMode(0)
 )
@@ -28,10 +30,21 @@ const (
 // ErrChanged means somebody else changed the file after the person opened it. Nothing was written.
 var ErrChanged = host.ErrChanged
 
+// ErrReplaced means somebody else changed the file after we wrote it. Their text is in place, and the
+// tool was healthy, but nobody can say with which text.
+var ErrReplaced = errors.New("somebody else changed the file right after it was written")
+
 // Files reads and writes on one machine. The methods do what those of host.Host promise.
 type Files interface {
 	ReadFile(ctx context.Context, path string) ([]byte, error)
 	WriteFile(ctx context.Context, path string, data []byte, mode fs.FileMode, seen *host.Sum) error
+}
+
+// File is one file of a site.
+type File struct {
+	Files  Files
+	Target string // the container or unit it belongs to; two of them can have the same path
+	Path   string
 }
 
 // Steps are the parts that differ per tool. All three are needed. An error must not hold a secret,
@@ -46,7 +59,7 @@ type Steps struct {
 
 // RollbackError means a step failed after the new file was written, or may have been.
 type RollbackError struct {
-	Step   string // "write", "check", "reload" or "health check"
+	Step   string // "write", "check", "reload", "health check" or "last look"
 	Undone bool   // the old file is in its place, and the tool runs with it
 	Backup string // where the old content is kept
 	Err    error
@@ -56,7 +69,7 @@ func (e *RollbackError) Error() string {
 	if e.Undone {
 		return fmt.Sprintf("%s failed, so the old file is active again: %v", e.Step, e.Err)
 	}
-	return fmt.Sprintf("%s failed, and going back to the old file failed too; its content is kept in %s: %v", e.Step, e.Backup, e.Err)
+	return fmt.Sprintf("%s failed, and going back to the old file failed too; its content is kept in %q: %v", e.Step, e.Backup, e.Err)
 }
 
 func (e *RollbackError) Unwrap() error { return e.Err }
@@ -67,47 +80,53 @@ func Version(b []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// Write replaces the file at path with next, if it still has the version seen. It waits while
-// another change of the same site runs. Owner and mode stay. The file must exist.
+// Write replaces the file with next, if it still has the version seen. It waits while another change
+// of the same site runs. Owner and mode stay. The file must exist.
 //
-// After ErrChanged, and after any error that is neither a *RollbackError nor host.ErrNotDurable, the
-// file is as it was. After host.ErrNotDurable without a *RollbackError the new file is active, but a
-// power cut may undo it. When ctx ends after the file was written, the change is undone, and that
-// goes on without ctx.
-func (e *Editor) Write(ctx context.Context, f Files, path, seen string, next []byte, st Steps) error {
+//   - nil: the new file is active.
+//   - host.ErrNotDurable without a *RollbackError: the same, but a power cut may undo it.
+//   - *RollbackError: a step failed, or ctx ended before the last one was done. Undone says how the
+//     way back went. It goes on without ctx.
+//   - ErrReplaced without a *RollbackError: somebody else was quicker than the end of this change.
+//   - Any other error, such as ErrChanged: nothing was changed. One thing is left: if the host could
+//     not say whether it wrote, and it does so only after we looked, the new file is there untested.
+func (e *Editor) Write(ctx context.Context, f File, seen string, next []byte, st Steps) error {
+	if st.Check == nil || st.Reload == nil || st.Health == nil {
+		return errors.New("a step is missing, so the change could not be tested")
+	}
 	if err := e.lock.take(ctx); err != nil {
 		return fmt.Errorf("wait for another change of this site: %w", err)
 	}
 	defer e.lock.give()
+	ctx, cancel := context.WithTimeout(ctx, changeTime)
+	defer cancel()
 
-	old, err := f.ReadFile(ctx, path)
+	old, err := f.Files.ReadFile(ctx, f.Path)
 	if err != nil {
 		return err
 	}
 	if Version(old) != seen {
 		return ErrChanged
 	}
-	backup, err := e.backUp(path, old)
+	backup, err := e.backUp(f, old)
 	if err != nil {
 		return fmt.Errorf("back up before writing: %w", err)
 	}
-	c := &change{editor: e, files: f, path: path, old: old, next: next, backup: backup, steps: st}
+	c := &change{editor: e, file: f, old: old, next: next, backup: backup, steps: st}
 	return c.run(ctx)
 }
 
 // change is one Write that has its backup.
 type change struct {
 	editor    *Editor
-	files     Files
-	path      string
+	file      File
 	old, next []byte
 	backup    string
 	steps     Steps
 }
 
 func (c *change) run(ctx context.Context) error {
-	sum := host.Sum(sha256.Sum256(c.old))
-	written := c.files.WriteFile(ctx, c.path, c.next, keepMode, &sum)
+	written := c.write(ctx, c.next, c.old)
 	if written != nil && !errors.Is(written, host.ErrNotDurable) {
 		if errors.Is(written, ErrChanged) || !c.mayBeWritten(ctx) {
 			return written
@@ -123,14 +142,34 @@ func (c *change) run(ctx context.Context) error {
 	if err := c.steps.healthy(ctx); err != nil {
 		return c.undo(ctx, "health check", err)
 	}
+	if err := c.stillHolds(ctx, c.next); errors.Is(err, ErrReplaced) {
+		return err
+	} else if err != nil {
+		return c.undo(ctx, "last look", err)
+	}
 	return written
+}
+
+// write replaces seen with data.
+func (c *change) write(ctx context.Context, data, seen []byte) error {
+	sum := host.Sum(sha256.Sum256(seen))
+	return c.file.Files.WriteFile(ctx, c.file.Path, data, keepMode, &sum)
+}
+
+// stillHolds makes sure that the steps before it were about data and not about the text of somebody else.
+func (c *change) stillHolds(ctx context.Context, data []byte) error {
+	now, err := c.file.Files.ReadFile(ctx, c.file.Path)
+	if err == nil && !bytes.Equal(now, data) {
+		err = ErrReplaced
+	}
+	return err
 }
 
 // mayBeWritten looks after a failed write: the answer can have been lost on the way, not the write.
 func (c *change) mayBeWritten(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookTime)
 	defer cancel()
-	now, err := c.files.ReadFile(ctx, c.path)
+	now, err := c.file.Files.ReadFile(ctx, c.file.Path)
 	return err != nil || bytes.Equal(now, c.next)
 }
 
@@ -141,57 +180,81 @@ func (c *change) undo(ctx context.Context, step string, cause error) error {
 	defer cancel()
 	note, err := c.restore(ctx)
 	// Before the reload the tool never took the new file.
-	if err == nil && (step == "reload" || step == "health check") {
-		if err = c.steps.Reload(ctx); err == nil {
-			err = c.steps.healthy(ctx)
-		}
+	if err == nil && step != "write" && step != "check" {
+		err = c.loadOld(ctx)
 	}
 	return &RollbackError{Step: step, Undone: err == nil, Backup: c.backup, Err: errors.Join(cause, note, err)}
 }
 
-// restore puts the old content in place. The note is what the person should know although it worked.
+func (c *change) loadOld(ctx context.Context) error {
+	if err := c.steps.Reload(ctx); err != nil {
+		return err
+	}
+	if err := c.steps.healthy(ctx); err != nil {
+		return err
+	}
+	return c.stillHolds(ctx, c.old)
+}
+
+// restore puts the old content in place. It tries more than once, because a short break in the line
+// must not leave the broken file there. The note is what the person should know although it worked.
 func (c *change) restore(ctx context.Context) (note, err error) {
-	for range undoTries {
-		now, err := c.files.ReadFile(ctx, c.path)
-		if err != nil {
-			return note, fmt.Errorf("look at the file: %w", err)
+	for try := range undoTries {
+		if try > 0 && !pause(ctx, undoPause) {
+			break
 		}
-		if bytes.Equal(now, c.old) {
-			return note, nil
-		}
-		if !bytes.Equal(now, c.next) {
-			// Somebody saved the file in between. Their text may not run, but it must not be lost.
-			kept, err := c.editor.keep(c.path, now)
-			if err != nil {
-				return note, fmt.Errorf("keep what somebody else wrote meanwhile: %w", err)
-			}
-			note = errors.Join(note, fmt.Errorf("somebody else changed the file meanwhile, their text is kept in %s", kept))
-		}
-		sum := host.Sum(sha256.Sum256(now))
-		err = c.files.WriteFile(ctx, c.path, c.old, keepMode, &sum)
-		if errors.Is(err, host.ErrNotDurable) {
-			return errors.Join(note, err), nil
-		}
-		if !errors.Is(err, ErrChanged) {
-			return note, err
+		var more error
+		more, err = c.restoreOnce(ctx)
+		note = errors.Join(note, more)
+		if err == nil {
+			break
 		}
 	}
-	return note, errors.New("somebody else keeps changing the file")
+	return note, err
+}
+
+func (c *change) restoreOnce(ctx context.Context) (note, err error) {
+	now, err := c.file.Files.ReadFile(ctx, c.file.Path)
+	if err != nil {
+		return nil, fmt.Errorf("look at the file: %w", err)
+	}
+	if bytes.Equal(now, c.old) {
+		return nil, nil
+	}
+	if !bytes.Equal(now, c.next) {
+		// Somebody saved the file in between. Their text may not run, but it must not be lost.
+		kept, err := c.editor.keep(c.file, now)
+		if err != nil {
+			return nil, fmt.Errorf("keep what somebody else wrote meanwhile: %w", err)
+		}
+		note = fmt.Errorf("somebody else changed the file meanwhile, their text is kept in %q", kept)
+	}
+	err = c.write(ctx, c.old, now)
+	if errors.Is(err, host.ErrNotDurable) {
+		return errors.Join(note, err), nil
+	}
+	return note, err
 }
 
 // healthy asks more than once, because a tool can accept a file and die a second later.
 func (s Steps) healthy(ctx context.Context) error {
 	for try := range healthTries {
-		if try > 0 {
-			select {
-			case <-time.After(healthPause):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		if try > 0 && !pause(ctx, healthPause) {
+			return ctx.Err()
 		}
 		if err := s.Health(ctx); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pause says whether ctx lasted that long.
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
