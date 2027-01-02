@@ -1,6 +1,7 @@
 // Checks ui/src against the YADS rules. Usage: node scripts/check-yads.mjs
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { verify } from './yads.mjs'
 
 const palette = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
 const colour = 'bg|text|border|ring|fill|stroke|from|via|to|shadow|outline|divide|decoration|accent|caret|placeholder'
@@ -36,7 +37,9 @@ export const applies = (file) => /^ui\/src\/.*\.(tsx?|css)$/.test(file) && !/^ui
 /** Every problem under ui/src in this folder, as readable lines, and how many files were read. */
 export const scan = (root) => {
   const files = readdirSync(path.join(root, 'ui/src'), { recursive: true }).map((f) => 'ui/src/' + String(f).split(path.sep).join('/')).filter(applies)
-  return { files: files.length, bad: files.flatMap((f) => check(readFileSync(path.join(root, f), 'utf8')).map((x) => `${f}:${x.line}: ${x.text}: ${x.why}`)) }
+  const bad = files.flatMap((f) => check(readFileSync(path.join(root, f), 'utf8')).map((x) => `${f}:${x.line}: ${x.text}: ${x.why}`))
+  // YADS's own files are not read by the rules above, but they must stay as they were copied.
+  return { files: files.length, bad: [...bad, ...verify(path.join(root, 'ui'))] }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {

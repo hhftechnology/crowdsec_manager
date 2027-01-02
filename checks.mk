@@ -10,7 +10,7 @@ check-go:
 	go test -race -shuffle=on ./...
 
 check-ui:
-	node --test scripts/check-yads.test.mjs
+	node --test scripts/check-yads.test.mjs scripts/yads.test.mjs
 	@if [ -f ui/package.json ]; then node scripts/check-yads.mjs && cd ui && npx --no-install tsc --noEmit && npx --no-install oxlint src && npx --no-install vitest run; else echo "ui/ does not exist yet"; fi
 
 # Generated code must match the description.
