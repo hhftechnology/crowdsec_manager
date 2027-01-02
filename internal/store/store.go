@@ -114,6 +114,10 @@ func connect(path string, settings url.Values, most int) (*sql.DB, error) {
 	return db, nil
 }
 
+// RefuseV2 returns an error with ErrV2Data when dir holds data of version 2. It only reads, so it can
+// run before the program changes its user. Open checks the same.
+func RefuseV2(dir string) error { return refuseV2(dir) }
+
 func refuseV2(dir string) error {
 	for _, name := range []string{"settings.db", "history.db"} {
 		_, err := os.Lstat(filepath.Join(dir, name))
