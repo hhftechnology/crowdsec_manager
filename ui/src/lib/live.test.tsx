@@ -60,7 +60,7 @@ test('a stream the server refused is not opened again, and the session is checke
   const client = new QueryClient()
   const check = vi.spyOn(session, 'check').mockResolvedValue()
   renderHook(() => useLive(), { wrapper: withClient(client) })
-  const s = FakeSource.made[0]!
+  const s = FakeSource.made[0]
   s.readyState = FakeSource.CLOSED
   s.onerror?.()
   s.onerror?.()
