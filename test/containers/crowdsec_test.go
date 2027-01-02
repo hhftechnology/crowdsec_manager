@@ -14,22 +14,23 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/hhftechnology/crowdsec-manager/test/containers/images"
 )
 
-// The newest release of CrowdSec and the newest of the minor version before it.
-// Docker ignores the tag when a digest is given, so the test also asks the
-// running CrowdSec for its version: a tag that does not exist fails.
+// Every supported CrowdSec of images.txt: the newest release and the newest of
+// the minor version before it. Docker ignores the tag when a digest is given,
+// so the test also asks the running CrowdSec for its version: a tag that does
+// not match fails.
 func TestCrowdSecBansAndUnbans(t *testing.T) {
-	for _, image := range []struct{ version, digest string }{
-		{"v1.8.3", "sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42"},
-		{"v1.7.8", "sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde"},
-	} {
-		t.Run(image.version, func(t *testing.T) {
-			crowdsec := startCrowdSec(t, "crowdsecurity/crowdsec:"+image.version+"@"+image.digest)
+	for _, ref := range images.CrowdSec() {
+		version := images.Tag(ref)
+		t.Run(version, func(t *testing.T) {
+			crowdsec := startCrowdSec(t, ref)
 
 			// Printed as "version: v1.8.3-8a7a1774".
-			if got := cscli(t, crowdsec, "version"); !strings.HasPrefix(got, "version: "+image.version+"-") {
-				t.Fatalf("this is not CrowdSec %s:\n%s", image.version, got)
+			if got := cscli(t, crowdsec, "version"); !strings.HasPrefix(got, "version: "+version+"-") {
+				t.Fatalf("this is not CrowdSec %s:\n%s", version, got)
 			}
 
 			const unbanned, stays = "Ip:203.0.113.48", "Ip:192.0.2.71"
