@@ -71,6 +71,10 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 		log.Error("bad settings", "error", err)
 		return 1
 	}
+	if err := becomeUser(cfg, environ, log); err != nil {
+		log.Error("can't run as the chosen user", "error", err)
+		return 1
+	}
 	if err := serveWith(ctx, cfg, log, siteWorkers); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
