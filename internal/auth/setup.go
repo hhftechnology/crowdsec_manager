@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
@@ -22,7 +23,11 @@ var (
 	ErrSetupDone = errors.New("an admin exists already; sign in, or run reset-admin on the server")
 	// ErrNoName means the name is empty.
 	ErrNoName = errors.New("give a name")
+	// ErrLongName means the name has more than 100 characters.
+	ErrLongName = errors.New("a name can have at most 100 characters")
 )
+
+const mostName = 100 // characters
 
 // resetFor is how long a code from reset-admin works.
 const resetFor = time.Hour
@@ -56,8 +61,11 @@ func NewSetup(ctx context.Context, db *store.DB, log *slog.Logger) (*Setup, erro
 // sets a new password for that admin. Written by hand, capitals and dashes don't matter.
 func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
+	switch {
+	case name == "":
 		return Person{}, ErrNoName
+	case tooLong(name):
+		return Person{}, ErrLongName
 	}
 	if err := checkPassword(password); err != nil {
 		return Person{}, err
@@ -73,11 +81,11 @@ func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, e
 			return Person{}, err
 		}
 	}
-	hash, err := Hash(password)
+	hashed, err := hash(ctx, password)
 	if err != nil {
 		return Person{}, err
 	}
-	p, err := s.db.ClaimAdmin(ctx, reset, name, hash, time.Now())
+	p, err := s.db.ClaimAdmin(ctx, reset, name, hashed, time.Now())
 	switch {
 	case errors.Is(err, store.ErrAdminExists):
 		s.code = ""
@@ -141,6 +149,10 @@ func normalize(code string) string {
 		}
 		return r
 	}, code)
+}
+
+func tooLong(name string) bool {
+	return len(name) > 4*mostName || utf8.RuneCountInString(name) > mostName
 }
 
 func person(p store.Person) Person { return Person{ID: p.ID, Name: p.Name, Role: Role(p.Role)} }

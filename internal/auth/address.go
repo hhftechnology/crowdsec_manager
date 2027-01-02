@@ -42,8 +42,11 @@ func secure(r *http.Request, trusted []netip.Prefix) bool {
 		}
 	}
 	v := VisitorAddress(r, trusted)
-	return !v.IsPrivate() && !v.IsLoopback() && !v.IsLinkLocalUnicast()
+	return !v.IsPrivate() && !v.IsLoopback() && !v.IsLinkLocalUnicast() && !sharedRange().Contains(v)
 }
+
+// sharedRange is 100.64.0.0/10, where Tailscale and carriers' shared NAT give out addresses.
+func sharedRange() netip.Prefix { return netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10) }
 
 func peer(r *http.Request) netip.Addr {
 	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {

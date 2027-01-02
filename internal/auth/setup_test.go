@@ -163,3 +163,13 @@ func TestResetAdmin(t *testing.T) {
 		t.Fatalf("ben is not an admin: %v", err)
 	}
 }
+
+func TestSetupRefusesLongValues(t *testing.T) {
+	s, code := newSetup(t, openDB(t, t.TempDir()))
+	if _, err := s.Use(t.Context(), code, strings.Repeat("n", 101), goodPassword); !errors.Is(err, ErrLongName) {
+		t.Fatalf("long name: %v", err)
+	}
+	if _, err := s.Use(t.Context(), code, "maya", strings.Repeat("p", 4097)); !errors.Is(err, ErrLongPassword) {
+		t.Fatalf("long password: %v", err)
+	}
+}

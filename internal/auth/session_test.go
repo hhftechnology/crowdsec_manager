@@ -2,8 +2,10 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -135,7 +137,9 @@ func TestWaitRefusesTheRightPasswordToo(t *testing.T) {
 func TestSignInMemory(t *testing.T) {
 	db := openDB(t, t.TempDir())
 	s := newService(t, db)
-	withPerson(t, db, "maya", Admin)
+	for i := range 50 {
+		withPerson(t, db, fmt.Sprint("person", i), Viewer)
+	}
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -161,7 +165,7 @@ func TestSignInMemory(t *testing.T) {
 	for i := range 50 {
 		wg.Go(func() {
 			r := netAddr(i)
-			if _, err := s.SignIn(t.Context(), r, "maya", goodPassword); err != nil {
+			if _, err := s.SignIn(t.Context(), r, fmt.Sprint("person", i), goodPassword); err != nil {
 				t.Error(err)
 			}
 		})
@@ -233,7 +237,11 @@ func TestRoleChangeCountsAtOnce(t *testing.T) {
 func TestTokens(t *testing.T) {
 	db := openDB(t, t.TempDir())
 	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
 	maya := Person{ID: 1, Name: "maya", Role: Admin}
+	if _, _, err := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "nobody's", Viewer); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("a token of nobody: %v", err)
+	}
 	secret, tok, err := s.MakeToken(t.Context(), maya, "grafana", Viewer)
 	if err != nil || !strings.HasPrefix(secret, "csm_") || len(secret) != 47 || tok.Name != "grafana" || tok.By != "maya" {
 		t.Fatalf("%q %+v %v", secret, tok, err)
@@ -264,7 +272,7 @@ func TestWhoRefusesWhatItCantRead(t *testing.T) {
 	s := newService(t, db)
 	withPerson(t, db, "maya", Admin)
 	id := signIn(t, s, "maya", goodPassword)
-	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	secret, _, _ := s.MakeToken(t.Context(), Person{ID: 1, Name: "maya", Role: Admin}, "phone", Admin)
 	bad := []*http.Request{
 		httptest.NewRequest("GET", "/", nil),
 		withSession(""), withSession("x"), withSession(id + "A"), withSession(id[:len(id)-1] + "!"),
@@ -308,7 +316,7 @@ func TestStolenDatabaseHoldsNoKeys(t *testing.T) {
 	s := newService(t, db)
 	withPerson(t, db, "maya", Admin)
 	id := signIn(t, s, "maya", goodPassword)
-	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	secret, _, _ := s.MakeToken(t.Context(), Person{ID: 1, Name: "maya", Role: Admin}, "phone", Admin)
 	if _, ok := s.Who(withSession(id)); !ok {
 		t.Fatal("the session doesn't work")
 	}
@@ -352,7 +360,7 @@ func TestBrokenDatabaseLetsNobodyIn(t *testing.T) {
 	s := newService(t, db)
 	withPerson(t, db, "maya", Admin)
 	id := signIn(t, s, "maya", goodPassword)
-	secret, _, _ := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "phone", Admin)
+	secret, _, _ := s.MakeToken(t.Context(), Person{ID: 1, Name: "maya", Role: Admin}, "phone", Admin)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -368,10 +376,126 @@ func TestBrokenDatabaseLetsNobodyIn(t *testing.T) {
 	if _, err := s.Start(t.Context(), Person{ID: 1}); err == nil {
 		t.Error("a session was started without the database")
 	}
-	if _, _, err := s.MakeToken(t.Context(), Person{Name: "maya", Role: Admin}, "x", Viewer); err == nil {
+	if _, _, err := s.MakeToken(t.Context(), Person{ID: 1, Name: "maya", Role: Admin}, "x", Viewer); err == nil {
 		t.Error("a token was made without the database")
 	}
 	if _, err := NewSetup(t.Context(), db, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("a setup started without the database")
+	}
+}
+
+func TestGuessesSentAtOnceStillWait(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	before := argon.count.Load()
+	var wg sync.WaitGroup
+	for range 60 {
+		wg.Go(func() { _, _ = s.SignIn(t.Context(), visitor(), "maya", "a wrong password") })
+	}
+	wg.Wait()
+	if n := argon.count.Load() - before; n > 5 {
+		t.Fatalf("60 guesses at once were checked %d times", n)
+	}
+	for range 5 {
+		_, _ = s.SignIn(t.Context(), visitor(), "maya", "a wrong password")
+	}
+	var in atomic.Int64
+	for i := range 30 {
+		wg.Go(func() {
+			pw := "a wrong password"
+			if i == 15 {
+				pw = goodPassword
+			}
+			if _, err := s.SignIn(t.Context(), visitor(), "maya", pw); err == nil {
+				in.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if in.Load() != 0 {
+		t.Fatal("the right password got in during the wait")
+	}
+}
+
+func TestTokenRoleFollowsItsMaker(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	maya := withPerson(t, db, "maya", Admin)
+	ben := withPerson(t, db, "ben", Admin)
+	by := Person{ID: maya.ID, Name: "maya", Role: Admin}
+	secret, tok, err := s.MakeToken(t.Context(), by, "backup", Admin)
+	if err != nil || tok.By != "maya" {
+		t.Fatalf("%+v %v", tok, err)
+	}
+	if _, _, err := s.MakeToken(t.Context(), Person{Name: "backup", Role: Admin, Token: tok.ID}, "more", Admin); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("a token made a token: %v", err)
+	}
+	if err := db.SetRole(t.Context(), maya.ID, int(Viewer)); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := s.Who(withToken(secret)); !ok || p.Role != Viewer {
+		t.Fatalf("the token kept more than its maker has: %+v", p)
+	}
+	_ = db.SetRole(t.Context(), maya.ID, int(Admin))
+	bens, _, _ := s.MakeToken(t.Context(), Person{ID: ben.ID, Name: "ben", Role: Admin}, "ben's", Viewer)
+	if _, _, err := ResetAdmin(t.Context(), db, "maya"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Who(withToken(secret)); ok {
+		t.Fatal("a token of the reset admin still works")
+	}
+	if _, ok := s.Who(withToken(bens)); !ok {
+		t.Fatal("reset-admin took the token of someone else")
+	}
+}
+
+func TestHashQueueIsShort(t *testing.T) {
+	argon.turn <- struct{}{} // as if a hash ran all along
+	var wg sync.WaitGroup
+	var busy, gaveUp atomic.Int64
+	ctx, cancel := context.WithCancel(t.Context())
+	for range 3 * mostWaiting {
+		wg.Go(func() {
+			_, err := hash(ctx, goodPassword)
+			switch {
+			case errors.Is(err, ErrBusy):
+				busy.Add(1)
+			case errors.Is(err, context.Canceled):
+				gaveUp.Add(1)
+			default:
+				t.Errorf("%v", err)
+			}
+		})
+	}
+	for busy.Load() < 2*mostWaiting {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	wg.Wait()
+	<-argon.turn
+	if busy.Load() != 2*mostWaiting || gaveUp.Load() != mostWaiting {
+		t.Fatalf("%d refused, %d gave up", busy.Load(), gaveUp.Load())
+	}
+}
+
+func TestSmallThingsOfSigningIn(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	signIn(t, s, " maya ", goodPassword)
+	secret, _, _ := s.MakeToken(t.Context(), Person{ID: 1, Name: "maya", Role: Admin}, "phone", Admin)
+	r := withToken("")
+	r.Header.Set("Authorization", "bearer "+secret)
+	if _, ok := s.Who(r); !ok {
+		t.Fatal("bearer in small letters is refused")
+	}
+	for _, name := range []string{strings.Repeat("m", 101)} {
+		if _, err := s.SignIn(t.Context(), other(), name, goodPassword); !errors.Is(err, ErrSignInFailed) {
+			t.Fatalf("a long name: %v", err)
+		}
+	}
+	if _, err := s.SignIn(t.Context(), netAddr(9), "maya", strings.Repeat("p", 4097)); !errors.Is(err, ErrSignInFailed) {
+		t.Fatalf("a long password: %v", err)
 	}
 }

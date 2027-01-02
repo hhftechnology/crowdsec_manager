@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -117,4 +118,55 @@ func TestLimiterStaysSmall(t *testing.T) {
 	if w := l.Wait(now, visitor(), "x"); w != time.Minute {
 		t.Fatalf("a full limiter forgot a live record: wait %v", w)
 	}
+}
+
+func TestLongNamesAreKeptShort(t *testing.T) {
+	l := NewLimiter(100)
+	long := strings.Repeat("x", 1<<20)
+	l.Fail(t0(), visitor(), long)
+	for k := range l.byName {
+		if len(k) > 32 {
+			t.Fatalf("a name is kept as %d bytes", len(k))
+		}
+	}
+}
+
+func TestFullLimiterKeepsWhoWaits(t *testing.T) {
+	l := NewLimiter(50)
+	now := t0()
+	for i := range 49 {
+		l.Fail(now, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}), fmt.Sprint("old", i))
+	}
+	for i := range 5 {
+		l.Fail(now, netip.AddrFrom4([4]byte{10, 2, 0, byte(i)}), "owner")
+	}
+	for i := range 200 {
+		l.Fail(now, netip.AddrFrom4([4]byte{10, 3, byte(i >> 8), byte(i)}), fmt.Sprint("flood", i))
+	}
+	if w := l.Wait(now, other(), "owner"); w == 0 {
+		t.Fatal("a flood of names pushed out a name that waits")
+	}
+}
+
+func TestOneTryAtATime(t *testing.T) {
+	l := NewLimiter(100)
+	done, wait := l.Begin(t0(), visitor(), "maya")
+	if wait != 0 {
+		t.Fatalf("first try waits %v", wait)
+	}
+	if _, w := l.Begin(t0(), visitor(), "ben"); w == 0 {
+		t.Fatal("a second try from the same address ran at the same time")
+	}
+	if _, w := l.Begin(t0(), other(), "MAYA"); w == 0 {
+		t.Fatal("a second try for the same name ran at the same time")
+	}
+	if _, w := l.Begin(t0(), other(), "ben"); w != 0 {
+		t.Fatalf("another visitor with another name waits %v", w)
+	}
+	done(tryFailed)
+	again, w := l.Begin(t0(), visitor(), "maya")
+	if w != 0 {
+		t.Fatalf("after the first try ended: %v", w)
+	}
+	again(tryOK)
 }

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"net/netip"
 	"strings"
 	"sync"
@@ -22,26 +23,67 @@ const (
 type Limiter struct {
 	mu        sync.Mutex
 	most      int
-	swept     time.Time
 	byAddress map[string]*record
 	byName    map[string]*record
+	swept     map[*map[string]*record]time.Time // when each map was last tidied
 }
 
 type record struct {
 	fails []time.Time // the last few, oldest first
 	level uint        // how many waits in a row
 	until time.Time   // no try before this
+	busy  bool        // a try is being checked
 }
+
+// Outcomes of a try, for Begin.
+const (
+	tryFailed = iota
+	tryOK
+	tryUnknown // it could not be checked, so it counts neither way
+)
 
 // NewLimiter keeps at most most addresses and most names.
 func NewLimiter(most int) *Limiter {
-	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}}
+	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}, swept: map[*map[string]*record]time.Time{}}
+}
+
+// Begin starts a try. Only one try at a time runs per address and per name, so guesses sent at once
+// can't all pass before the first failure is counted: the others wait a second. When wait is 0, the
+// caller must call done once with the outcome.
+func (l *Limiter) Begin(now time.Time, address netip.Addr, name string) (done func(outcome int), wait time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if wait := l.wait(now, address, name); wait > 0 {
+		return nil, wait
+	}
+	a, n := addressKey(address), nameKey(name)
+	ra, rn := l.take(now, &l.byAddress, a), l.take(now, &l.byName, n)
+	if ra.busy || rn.busy {
+		return nil, time.Second
+	}
+	ra.busy, rn.busy = true, true
+	return func(outcome int) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		ra.busy, rn.busy = false, false
+		switch outcome {
+		case tryFailed:
+			l.fail(now, &l.byAddress, a)
+			l.fail(now, &l.byName, n)
+		case tryOK:
+			delete(l.byName, n)
+		}
+	}, 0
 }
 
 // Wait returns how long address and name must wait before the next try; 0 means now.
 func (l *Limiter) Wait(now time.Time, address netip.Addr, name string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.wait(now, address, name)
+}
+
+func (l *Limiter) wait(now time.Time, address netip.Addr, name string) time.Duration {
 	var wait time.Duration
 	for _, r := range []*record{l.byAddress[addressKey(address)], l.byName[nameKey(name)]} {
 		if r != nil && r.until.After(now) {
@@ -55,8 +97,8 @@ func (l *Limiter) Wait(now time.Time, address netip.Addr, name string) time.Dura
 func (l *Limiter) Fail(now time.Time, address netip.Addr, name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.fail(now, l.byAddress, addressKey(address))
-	l.fail(now, l.byName, nameKey(name))
+	l.fail(now, &l.byAddress, addressKey(address))
+	l.fail(now, &l.byName, nameKey(name))
 }
 
 // Forget drops what is held against a name, after its right password. The address keeps its
@@ -67,13 +109,19 @@ func (l *Limiter) Forget(name string) {
 	delete(l.byName, nameKey(name))
 }
 
-func (l *Limiter) fail(now time.Time, in map[string]*record, key string) {
-	r := in[key]
+// take returns the record of key, a new one when there is none or it is over.
+func (l *Limiter) take(now time.Time, in *map[string]*record, key string) *record {
+	r := (*in)[key]
 	if r == nil || r.over(now) {
 		l.makeRoom(now, in)
 		r = &record{}
-		in[key] = r
+		(*in)[key] = r
 	}
+	return r
+}
+
+func (l *Limiter) fail(now time.Time, in *map[string]*record, key string) {
+	r := l.take(now, in, key)
 	for len(r.fails) > 0 && now.Sub(r.fails[0]) > window {
 		r.fails = r.fails[1:]
 	}
@@ -90,28 +138,37 @@ func (l *Limiter) fail(now time.Time, in map[string]*record, key string) {
 
 // over tells whether nothing is held any more.
 func (r *record) over(now time.Time) bool {
-	return !r.until.After(now) && (len(r.fails) == 0 || now.Sub(r.fails[len(r.fails)-1]) > window)
+	return !r.busy && !r.until.After(now) && (len(r.fails) == 0 || now.Sub(r.fails[len(r.fails)-1]) > window)
 }
 
-// makeRoom keeps a map below its size. What is over goes first, looked for at most once a minute;
-// after that anything goes, which only helps whoever floods us, and costs them the record they built.
-func (l *Limiter) makeRoom(now time.Time, in map[string]*record) {
-	if len(in) < l.most {
+// makeRoom keeps a map below its size. What is over goes first, looked for at most once a minute per
+// map; then records that don't make anyone wait; those that do only when nothing else is left.
+func (l *Limiter) makeRoom(now time.Time, in *map[string]*record) {
+	m := *in
+	if len(m) < l.most {
 		return
 	}
-	if now.Sub(l.swept) >= time.Minute {
-		l.swept = now
-		for k, r := range in {
+	if now.Sub(l.swept[in]) >= time.Minute {
+		l.swept[in] = now
+		for k, r := range m {
 			if r.over(now) {
-				delete(in, k)
+				delete(m, k)
 			}
 		}
 	}
-	for k := range in {
-		if len(in) < l.most {
-			break
+	for _, spare := range []func(*record) bool{
+		func(r *record) bool { return !r.busy && !r.until.After(now) },
+		func(r *record) bool { return !r.busy },
+		func(*record) bool { return true },
+	} {
+		for k, r := range m {
+			if len(m) < l.most {
+				return
+			}
+			if spare(r) {
+				delete(m, k)
+			}
 		}
-		delete(in, k)
 	}
 }
 
@@ -124,4 +181,8 @@ func addressKey(a netip.Addr) string {
 	return a.String()
 }
 
-func nameKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+// nameKey is the SHA-256 of the name, so a long name costs no more memory than a short one.
+func nameKey(name string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(name))))
+	return string(sum[:])
+}

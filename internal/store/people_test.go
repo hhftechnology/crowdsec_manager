@@ -137,15 +137,16 @@ func TestUnusedSessionEnds(t *testing.T) {
 
 func TestTokens(t *testing.T) {
 	db := open(t, t.TempDir())
+	maya, _ := db.ClaimAdmin(t.Context(), nil, "maya", "h", startTime())
 	var ids []int64
 	for i, name := range []string{"phone", "backup", "grafana"} {
-		tok, err := db.AddToken(t.Context(), sum(name), Token{Name: name, Role: 1 + i, By: "maya", Made: startTime()})
-		if err != nil || tok.ID == 0 || !tok.Used.IsZero() {
+		tok, err := db.AddToken(t.Context(), sum(name), Token{Name: name, Role: 1 + i, ByID: maya.ID, Made: startTime()})
+		if err != nil || tok.ID == 0 || !tok.Used.IsZero() || tok.By != "maya" {
 			t.Fatalf("%+v %v", tok, err)
 		}
 		ids = append(ids, tok.ID)
 	}
-	if _, err := db.AddToken(t.Context(), sum("phone"), Token{Name: "again", Role: 1, By: "maya", Made: startTime()}); err == nil {
+	if _, err := db.AddToken(t.Context(), sum("phone"), Token{Name: "again", Role: 1, ByID: maya.ID, Made: startTime()}); err == nil {
 		t.Fatal("the same secret was stored twice")
 	}
 	first, err := db.Tokens(t.Context(), 0, 2)
@@ -172,6 +173,20 @@ func TestTokens(t *testing.T) {
 	}
 	if err := db.DeleteToken(t.Context(), ids[1]); !errors.Is(err, ErrNoToken) {
 		t.Fatalf("deleted twice: %v", err)
+	}
+	if _, err := db.AddToken(t.Context(), sum("orphan"), Token{Name: "orphan", Role: 1, ByID: 99, Made: startTime()}); err == nil {
+		t.Fatal("a token of nobody was stored")
+	}
+	// It never has more than its maker, and goes with them.
+	_ = db.SetRole(t.Context(), maya.ID, 1)
+	if tok, _ := db.TokenOf(t.Context(), sum("grafana"), startTime()); tok.Role != 1 {
+		t.Fatalf("the token has role %d, its maker 1", tok.Role)
+	}
+	if _, err := db.write.ExecContext(t.Context(), "DELETE FROM person WHERE id = ?", maya.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TokenOf(t.Context(), sum("grafana"), startTime()); !errors.Is(err, ErrNoToken) {
+		t.Fatalf("the token of someone who is gone: %v", err)
 	}
 }
 

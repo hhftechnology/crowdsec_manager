@@ -40,12 +40,14 @@ type Person struct {
 	Made time.Time
 }
 
-// Token lets a program in with a role of its own. Its secret is never stored.
+// Token lets a program in with a role of its own, but never more than its maker has now.
+// It goes when its maker goes. Its secret is never stored.
 type Token struct {
 	ID         int64
 	Name       string
 	Role       int
-	By         string // who made it
+	ByID       int64  // who made it
+	By         string // their name now
 	Made, Used time.Time
 }
 
@@ -163,9 +165,9 @@ func setAdmin(ctx context.Context, tx *sql.Tx, target sql.NullInt64, name, passw
 	return p, nameTaken(err)
 }
 
-// ResetAdmin is for someone who locked themselves out. It ends every session, takes the password of
-// the admin called name (or of the first admin, when name is empty), and leaves code, a SHA-256,
-// waiting until ends. Other people and tokens stay. It returns that admin, or a zero Person when
+// ResetAdmin is for someone who locked themselves out. It ends every session, takes the password and
+// the tokens of the admin called name (or of the first admin, when name is empty), and leaves code, a
+// SHA-256, waiting until ends. Other people and their tokens stay. It returns that admin, or a zero Person when
 // there is none yet and the code will make one.
 func (db *DB) ResetAdmin(ctx context.Context, name string, code []byte, ends time.Time) (Person, error) {
 	var p Person
@@ -190,8 +192,10 @@ func (db *DB) ResetAdmin(ctx context.Context, name string, code []byte, ends tim
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE person SET password = NULL WHERE id = ?", p.ID); err != nil {
-			return err
+		for _, step := range []string{"UPDATE person SET password = NULL WHERE id = ?", "DELETE FROM token WHERE by_person = ?"} {
+			if _, err := tx.ExecContext(ctx, step, p.ID); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO admin_code (hash, person, ends) VALUES (?, ?, ?)", code, sql.NullInt64{Int64: p.ID, Valid: p.ID != 0}, ends.Unix())
 		return err
@@ -261,10 +265,10 @@ func (db *DB) DeleteOldSessions(ctx context.Context, unusedSince, madeSince time
 	return nil
 }
 
-// AddToken stores a token by the SHA-256 of its secret. ID and Used in t are ignored.
+// AddToken stores a token by the SHA-256 of its secret. ID, By and Used in t are ignored.
 func (db *DB) AddToken(ctx context.Context, hash []byte, t Token) (Token, error) {
-	err := db.write.QueryRowContext(ctx, "INSERT INTO token (hash, name, role, by_person, made) VALUES (?, ?, ?, ?, ?) RETURNING id",
-		hash, t.Name, t.Role, t.By, t.Made.Unix()).Scan(&t.ID)
+	err := db.write.QueryRowContext(ctx, "INSERT INTO token (hash, name, role, by_person, made) VALUES (?, ?, ?, ?, ?) RETURNING id, (SELECT name FROM person WHERE id = ?)",
+		hash, t.Name, t.Role, t.ByID, t.Made.Unix(), t.ByID).Scan(&t.ID, &t.By)
 	if err != nil {
 		return Token{}, fmt.Errorf("add token %q to %s: %w", t.Name, db.path, err)
 	}
@@ -274,7 +278,7 @@ func (db *DB) AddToken(ctx context.Context, hash []byte, t Token) (Token, error)
 
 // Tokens lists at most limit tokens with a number above after, in the order they were made.
 func (db *DB) Tokens(ctx context.Context, after int64, limit int) ([]Token, error) {
-	rows, err := db.read.QueryContext(ctx, "SELECT id, name, role, by_person, made, used FROM token WHERE id > ? ORDER BY id LIMIT ?", after, limit)
+	rows, err := db.read.QueryContext(ctx, tokenColumns+" WHERE t.id > ? ORDER BY t.id LIMIT ?", after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list tokens in %s: %w", db.path, err)
 	}
@@ -295,7 +299,7 @@ func (db *DB) Tokens(ctx context.Context, after int64, limit int) ([]Token, erro
 
 // TokenOf returns the token whose secret has this SHA-256, and notes the use.
 func (db *DB) TokenOf(ctx context.Context, hash []byte, now time.Time) (Token, error) {
-	t, err := scanToken(db.read.QueryRowContext(ctx, "SELECT id, name, role, by_person, made, used FROM token WHERE hash = ?", hash))
+	t, err := scanToken(db.read.QueryRowContext(ctx, tokenColumns+" WHERE t.hash = ?", hash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrNoToken
 	}
@@ -317,13 +321,18 @@ func (db *DB) DeleteToken(ctx context.Context, id int64) error {
 	})
 }
 
+// tokenColumns reads a token with its maker. Its role is the lower of its own and its maker's.
+//
+//nolint:gosec // G101: a query; tokens are stored only as their SHA-256
+const tokenColumns = "SELECT t.id, t.name, min(t.role, p.role), p.id, p.name, t.made, t.used FROM token t JOIN person p ON p.id = t.by_person"
+
 type scanner interface{ Scan(dest ...any) error }
 
 func scanToken(row scanner) (Token, error) {
 	var t Token
 	var made int64
 	var used sql.NullInt64
-	if err := row.Scan(&t.ID, &t.Name, &t.Role, &t.By, &made, &used); err != nil {
+	if err := row.Scan(&t.ID, &t.Name, &t.Role, &t.ByID, &t.By, &made, &used); err != nil {
 		return Token{}, err
 	}
 	t.Made, t.Used = time.Unix(made, 0).UTC(), moment(used)

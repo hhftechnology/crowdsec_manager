@@ -22,10 +22,11 @@ CREATE TABLE token (
   hash      BLOB NOT NULL UNIQUE CONSTRAINT token_hash CHECK (length(hash) = 32),
   name      TEXT NOT NULL,
   role      INTEGER NOT NULL CONSTRAINT token_role CHECK (role BETWEEN 1 AND 3),
-  by_person TEXT NOT NULL,                   -- who made it; a text, so it stays after that person is gone
+  by_person INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,  -- it never has more than they have now
   made      INTEGER NOT NULL,
   used      INTEGER                          -- NULL means never
 ) STRICT;
+CREATE INDEX token_by_person ON token(by_person);
 
 -- A code from reset-admin. It sets a new password for that admin, or makes one when person is NULL.
 CREATE TABLE admin_code (

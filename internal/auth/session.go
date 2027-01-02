@@ -37,8 +37,9 @@ type Person struct {
 var (
 	// ErrSignInFailed is the one answer for a wrong name and a wrong password, so neither can be told apart.
 	ErrSignInFailed = errors.New("the name or the password is wrong")
-	// ErrBadToken means a token needs a name and a role no higher than its maker's.
-	ErrBadToken = errors.New("a token needs a name and a role up to your own")
+	// ErrBadToken means a token needs a name and a role no higher than its maker's, and only a person
+	// can make one, so a leaked token can't make the next.
+	ErrBadToken = errors.New("a token needs a name and a role up to your own, and only a person can make one")
 )
 
 // WaitError means too many tries failed. A right password is refused with it too.
@@ -78,26 +79,40 @@ func New(db *store.DB, log *slog.Logger, trusted []netip.Prefix) (*Service, erro
 // Visitor returns the address that the slow-down counts for r.
 func (s *Service) Visitor(r *http.Request) netip.Addr { return VisitorAddress(r, s.trusted) }
 
-// SignIn checks a name and a password and returns a new session. Every answer but a wait costs one hash.
+// SignIn checks a name and a password and returns a new session. Every answer but a wait costs one
+// hash, except for a name or password longer than anyone types.
 func (s *Service) SignIn(ctx context.Context, visitor netip.Addr, name, password string) (string, error) {
 	now := time.Now()
-	if wait := s.limit.Wait(now, visitor, name); wait > 0 {
+	name = strings.TrimSpace(name)
+	done, wait := s.limit.Begin(now, visitor, name)
+	if wait > 0 {
 		return "", &WaitError{Wait: wait}
 	}
-	p, hash, err := s.db.PersonByName(ctx, name)
-	if err != nil && !errors.Is(err, store.ErrNoPerson) {
-		return "", err
-	}
-	known := err == nil && hash != ""
-	if !known {
-		hash = s.dummy
-	}
-	if !Check(hash, password) || !known {
-		s.limit.Fail(now, visitor, name)
+	outcome := tryFailed
+	defer func() { done(outcome) }()
+	if tooLong(name) || len(password) > mostPassword {
 		s.log.InfoContext(ctx, "A sign-in failed", "address", visitor)
 		return "", ErrSignInFailed
 	}
-	s.limit.Forget(name)
+	p, hashed, err := s.db.PersonByName(ctx, name)
+	if err != nil && !errors.Is(err, store.ErrNoPerson) {
+		outcome = tryUnknown
+		return "", err
+	}
+	known := err == nil && hashed != ""
+	if !known {
+		hashed = s.dummy
+	}
+	ok, err := check(ctx, hashed, password)
+	if err != nil {
+		outcome = tryUnknown
+		return "", err
+	}
+	if !ok || !known {
+		s.log.InfoContext(ctx, "A sign-in failed", "address", visitor)
+		return "", ErrSignInFailed
+	}
+	outcome = tryOK
 	if err := s.db.DeleteOldSessions(ctx, now.Add(-idle), now.Add(-lifetime)); err != nil {
 		s.log.WarnContext(ctx, "Ended sessions could not be deleted", "err", err)
 	}
@@ -149,8 +164,9 @@ func (s *Service) Who(r *http.Request) (Person, bool) {
 }
 
 func (s *Service) byToken(ctx context.Context, values []string) (Person, bool) {
-	secret, ok := strings.CutPrefix(values[0], "Bearer "+tokenPrefix)
-	if len(values) != 1 || !ok {
+	scheme, credentials, _ := strings.Cut(values[0], " ")
+	secret, ok := strings.CutPrefix(credentials, tokenPrefix)
+	if len(values) != 1 || !strings.EqualFold(scheme, "Bearer") || !ok {
 		return Person{}, false
 	}
 	raw, ok := decode(secret)
@@ -182,17 +198,18 @@ func (s *Service) EndCookie(r *http.Request) *http.Cookie {
 	return c
 }
 
-// MakeToken makes a token for a program and returns its secret, which is shown this once.
+// MakeToken makes a token for a program and returns its secret, which is shown this once. The token
+// never has more than its maker has now, and goes when its maker goes.
 func (s *Service) MakeToken(ctx context.Context, by Person, name string, role Role) (string, store.Token, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || role < Viewer || role > Admin || role > by.Role {
+	if name == "" || tooLong(name) || role < Viewer || role > Admin || role > by.Role || by.ID == 0 || by.Token != 0 {
 		return "", store.Token{}, ErrBadToken
 	}
 	raw := make([]byte, secretSize)
 	if _, err := rand.Read(raw); err != nil {
 		return "", store.Token{}, fmt.Errorf("make a token: %w", err)
 	}
-	t, err := s.db.AddToken(ctx, hashOf(raw), store.Token{Name: name, Role: int(role), By: by.Name, Made: time.Now()})
+	t, err := s.db.AddToken(ctx, hashOf(raw), store.Token{Name: name, Role: int(role), ByID: by.ID, Made: time.Now()})
 	if err != nil {
 		return "", store.Token{}, err
 	}

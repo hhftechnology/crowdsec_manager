@@ -58,6 +58,7 @@ func TestSecureCookie(t *testing.T) {
 		"plain HTTP at home":                  {peer: "192.168.1.20:5000", want: false},
 		"plain HTTP on the same machine":      {peer: "127.0.0.1:5000", want: false},
 		"plain HTTP from the internet":        {peer: "203.0.113.5:5000", want: true},
+		"plain HTTP over Tailscale":           {peer: "100.101.102.103:5000", want: false},
 		"TLS at home":                         {peer: "192.168.1.20:5000", tls: true, want: true},
 		"proxy says HTTPS":                    {peer: "10.0.0.2:80", forward: "192.168.1.20", proto: "https", want: true},
 		"proxy says HTTP, visitor at home":    {peer: "10.0.0.2:80", forward: "192.168.1.20", proto: "http", want: false},
