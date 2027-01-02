@@ -22,6 +22,10 @@ var (
 	// ErrPasswordChanged means the password that was checked is no longer the person's, so no session
 	// is made: reset-admin may have run while the check was waiting.
 	ErrPasswordChanged = errors.New("the password changed while it was checked; sign in again")
+	// ErrNeedName means a new admin is being made, and a name is needed for it.
+	ErrNeedName = errors.New("a name is needed for the first admin")
+	// ErrNoDevice means the browser is unknown, too old, or its person is gone.
+	ErrNoDevice = errors.New("no such device")
 	// ErrNoSession means the session is unknown or ended.
 	ErrNoSession = errors.New("no such session")
 	// ErrNoToken means the token is unknown or was deleted.
@@ -153,14 +157,19 @@ func firstAdmin(ctx context.Context, tx *sql.Tx) (sql.NullInt64, error) {
 	return target, err
 }
 
+// setAdmin gives the admin target a new password, or makes a new admin called name. An admin who is
+// there keeps their name: a setup can't rename them, or take the name of someone else.
 func setAdmin(ctx context.Context, tx *sql.Tx, target sql.NullInt64, name, password string, at time.Time) (Person, error) {
 	p := Person{Name: name, Role: adminRole}
 	var made int64
 	var err error
-	if target.Valid {
-		err = tx.QueryRowContext(ctx, "UPDATE person SET name = ?, password = ?, role = ? WHERE id = ? RETURNING id, made",
-			name, password, adminRole, target.Int64).Scan(&p.ID, &made)
-	} else {
+	switch {
+	case target.Valid:
+		err = tx.QueryRowContext(ctx, "UPDATE person SET password = ?, role = ? WHERE id = ? RETURNING id, name, made",
+			password, adminRole, target.Int64).Scan(&p.ID, &p.Name, &made)
+	case name == "":
+		return Person{}, ErrNeedName
+	default:
 		err = tx.QueryRowContext(ctx, "INSERT INTO person (name, role, password, made) VALUES (?, ?, ?, ?) RETURNING id, made",
 			name, adminRole, password, at.Unix()).Scan(&p.ID, &made)
 	}
@@ -263,6 +272,34 @@ func (db *DB) DeleteSession(ctx context.Context, hash []byte) error {
 		return fmt.Errorf("end a session in %s: %w", db.path, err)
 	}
 	return nil
+}
+
+// mostDevices is how many browsers a person is known on. The oldest go first.
+const mostDevices = 20
+
+// AddDevice notes, by the SHA-256 of its cookie, a browser on which person signed in.
+func (db *DB) AddDevice(ctx context.Context, hash []byte, person int64, at time.Time) error {
+	return db.inTx(ctx, "note a browser", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO device (hash, person, made) VALUES (?, ?, ?)", hash, person, at.Unix()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM device WHERE person = ?1 AND hash NOT IN (SELECT hash FROM device WHERE person = ?1 ORDER BY made DESC, hash LIMIT ?2)",
+			person, mostDevices)
+		return err
+	})
+}
+
+// DeviceOf returns the person whose browser has this cookie, if it was noted since since.
+func (db *DB) DeviceOf(ctx context.Context, hash []byte, since time.Time) (int64, error) {
+	var person int64
+	err := db.read.QueryRowContext(ctx, "SELECT person FROM device WHERE hash = ? AND made >= ?", hash, since.Unix()).Scan(&person)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNoDevice
+	}
+	if err != nil {
+		return 0, fmt.Errorf("find a browser in %s: %w", db.path, err)
+	}
+	return person, nil
 }
 
 // DeleteOldSessions deletes the sessions that have ended, as SessionOf decides it.

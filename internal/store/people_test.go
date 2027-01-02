@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -216,10 +217,10 @@ func TestResetAdminKeepsOthers(t *testing.T) {
 	if _, err := db.ClaimAdmin(t.Context(), sum("code"), "maya", "new", startTime().Add(2*time.Hour)); !errors.Is(err, ErrNoAdminCode) {
 		t.Fatalf("code too old: %v", err)
 	}
-	// A new code replaces the old one, and the admin may take a new name.
+	// A new code replaces the old one. The admin keeps their name, whatever name the setup sends.
 	_, _ = db.ResetAdmin(t.Context(), "MAYA", sum("code 2"), startTime().Add(3*time.Hour))
-	again, err := db.ClaimAdmin(t.Context(), sum("code 2"), "Maya P", "new", startTime().Add(2*time.Hour))
-	if err != nil || again.ID != admin.ID || again.Name != "Maya P" || again.Role != 3 {
+	again, err := db.ClaimAdmin(t.Context(), sum("code 2"), "ben", "new", startTime().Add(2*time.Hour))
+	if err != nil || again.ID != admin.ID || again.Name != "maya" || again.Role != 3 {
 		t.Fatalf("%+v %v", again, err)
 	}
 	if _, hash, _ := db.PersonByName(t.Context(), "ben"); hash != "bens" {
@@ -276,5 +277,46 @@ func TestNoSessionForAPasswordThatChanged(t *testing.T) {
 	}
 	if n := number(t, db.read, "SELECT count(*) FROM session"); n != 0 {
 		t.Fatalf("%d sessions", n)
+	}
+}
+
+func TestAFirstAdminNeedsAName(t *testing.T) {
+	db := open(t, t.TempDir())
+	if _, err := db.ClaimAdmin(t.Context(), nil, "", "h", startTime()); !errors.Is(err, ErrNeedName) {
+		t.Fatalf("a first admin without a name: %v", err)
+	}
+	p, _ := db.ClaimAdmin(t.Context(), nil, "maya", "h", startTime())
+	_, _ = db.ResetAdmin(t.Context(), "", sum("code"), startTime().Add(time.Hour))
+	again, err := db.ClaimAdmin(t.Context(), sum("code"), "", "new", startTime())
+	if err != nil || again.ID != p.ID || again.Name != "maya" {
+		t.Fatalf("an admin set up again without a name: %+v %v", again, err)
+	}
+}
+
+func TestDevices(t *testing.T) {
+	db := open(t, t.TempDir())
+	maya, _ := db.ClaimAdmin(t.Context(), nil, "maya", "h", startTime())
+	for i := range 25 {
+		if err := db.AddDevice(t.Context(), sum(fmt.Sprint("device", i)), maya.ID, startTime().Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := number(t, db.read, "SELECT count(*) FROM device"); n != 20 {
+		t.Fatalf("%d devices kept, want the newest 20", n)
+	}
+	if _, err := db.DeviceOf(t.Context(), sum("device0"), startTime()); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("the oldest device is still known: %v", err)
+	}
+	if who, err := db.DeviceOf(t.Context(), sum("device24"), startTime()); err != nil || who != maya.ID {
+		t.Fatalf("%d %v", who, err)
+	}
+	if _, err := db.DeviceOf(t.Context(), sum("device24"), startTime().Add(time.Hour)); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("a device older than allowed: %v", err)
+	}
+	if _, err := db.write.ExecContext(t.Context(), "DELETE FROM person WHERE id = ?", maya.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := number(t, db.read, "SELECT count(*) FROM device"); n != 0 {
+		t.Fatalf("%d devices of someone who is gone", n)
 	}
 }

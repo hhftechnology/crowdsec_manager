@@ -34,3 +34,12 @@ CREATE TABLE admin_code (
   person INTEGER REFERENCES person(id) ON DELETE CASCADE,
   ends   INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
+
+-- A browser that signed in as a person before. Its cookie lets it past a slow-down that others caused
+-- for that name; it signs nobody in by itself.
+CREATE TABLE device (
+  hash   BLOB PRIMARY KEY CONSTRAINT device_hash CHECK (length(hash) = 32),
+  person INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+  made   INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX device_person ON device(person);
