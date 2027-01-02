@@ -76,6 +76,37 @@ func TestShortAnswersAreBelievedAfter10Minutes(t *testing.T) {
 	})
 }
 
+// Removing many bans at once must be found in the log later, and so must their return.
+func TestBelievedListAndItsRepairAreLogged(t *testing.T) {
+	const gone, back = `level=WARN msg="a short list was believed after 10 minutes" site=harbor held=10 left=1`, `level=INFO msg="a full list brought bans back" site=harbor count=9`
+	for _, tt := range []struct {
+		name string
+		well time.Duration // CrowdSec can read its database again
+		gone int
+		back int
+	}{
+		{"never believed", 5 * time.Minute, 0, 0},
+		{"believed, then whole again", 13 * time.Minute, 1, 1},
+		{"stays short", 100 * time.Hour, 1, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := sick(20*time.Second, tt.well, bans(t, many(1, 1)), bans(t, many(1, 10)))
+				f := newFixture(t, openStore(t), "harbor", l)
+				f.start()
+				f.sleep(50 * time.Hour) // the later checks bring nothing back
+				logs := f.logs.String()
+				if n := strings.Count(logs, gone); n != tt.gone || strings.Count(logs, "believed") != n {
+					t.Errorf("%d warnings, want %d: %s", n, tt.gone, logs)
+				}
+				if n := strings.Count(logs, back); n != tt.back || strings.Count(logs, "bans back") != n {
+					t.Errorf("%d lines about the return, want %d: %s", n, tt.back, logs)
+				}
+			})
+		})
+	}
+}
+
 // A CrowdSec that fails in other ways in between is not well, so the time starts anew.
 func TestOtherTroubleMakesShortAnswersLessCredible(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

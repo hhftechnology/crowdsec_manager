@@ -137,7 +137,20 @@ func (s *sink) Commit(ctx context.Context) error {
 		return s.keep(&storeError{err})
 	}
 	s.done = true
+	s.reportBelieved()
 	return nil
+}
+
+// reportBelieved notes when a short list removed many bans, and when a later one brought them back.
+func (s *sink) reportBelieved() {
+	switch {
+	case s.believed:
+		s.doubt.emptied = true
+		s.log.Warn("a short list was believed after 10 minutes", "held", s.inForce, "left", s.added)
+	case s.full && s.doubt.emptied && s.added > 2*s.inForce:
+		s.doubt.emptied = false
+		s.log.Info("a full list brought bans back", "count", s.added-s.inForce)
+	}
 }
 
 func (s *sink) leaveOut(err error) {

@@ -17,7 +17,10 @@ const (
 //
 // When CrowdSec can't read its own database, it ends its list early, but properly and with status
 // 200. Taking that for the truth would remove bans that are in force.
-type doubt struct{ since time.Time }
+type doubt struct {
+	since   time.Time
+	emptied bool // a short list was believed, and no later one brought many bans back
+}
 
 // believe refuses an answer that is empty or less than half as long as what we hold, until answers
 // have been like that for 10 minutes. Then it reports that this one was too short but is believed.
