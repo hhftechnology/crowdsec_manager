@@ -31,8 +31,12 @@ function Steps({ at }: { at: number }) {
   )
 }
 
-/** First-run setup, step 1: the first admin, made with the code that only the server's log shows. */
-export function Setup() {
+/**
+ * First-run setup, step 1: the first admin, made with the code that only the server's log shows. After
+ * reset-admin the same page gives that admin a new password, with the code the command printed. It
+ * never shows who the admin is, because anyone can open it: the name is typed, and becomes theirs.
+ */
+export function Setup({ reset = false }: { reset?: boolean }) {
   const [, go] = useLocation()
   const [code, setCode] = useState('')
   const [name, setName] = useState('')
@@ -64,27 +68,27 @@ export function Setup() {
 
   return (
     <Frame>
-      <Steps at={0} />
-      <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-3 pt-6">
-        <Heading level={1} size="2xl">Welcome</Heading>
-        <p>Create the first admin account. The setup code is in this container's log.</p>
-        {problem === 'code' ? <Banner type="danger" title="This is not the code in the log. A restart makes a new one, so look at the newest lines." /> : null}
+      {reset ? null : <Steps at={0} />}
+      <form noValidate onSubmit={(e) => void submit(e)} className={reset ? 'flex flex-col gap-3' : 'flex flex-col gap-3 pt-6'}>
+        <Heading level={1} size="2xl">{reset ? 'Set a new admin password' : 'Welcome'}</Heading>
+        <p>{reset ? 'Use the code that reset-admin printed on the server. It works for an hour.' : "Create the first admin account. The setup code is in this container's log."}</p>
+        {problem === 'code' ? <Banner type="danger" title={reset ? 'This is not the code that reset-admin printed, or its hour is over. Run it again for a new one.' : 'This is not the code in the log. A restart makes a new one, so look at the newest lines.'} /> : null}
         {problem === 'done' ? <Banner type="info" title="An admin exists already." action={<Button appearance="secondary" size="small" render={<RouterLink href="/sign-in" />}>Sign in</Button>} /> : null}
         {problem === 'no answer' ? <Banner type="danger" title={noAnswer} /> : null}
         <div className="flex min-w-0 flex-col gap-3">
           <Field label="Setup code" error={tried && !code.trim() ? 'Enter the code from the log.' : undefined}>
             <Input name="code" className="font-mono" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
-          <Field label="Your name" error={tried && !name.trim() ? 'Enter your name.' : undefined}>
+          <Field label={reset ? 'Admin name' : 'Your name'} error={tried && !name.trim() ? 'Enter your name.' : undefined}>
             <Input name="name" autoComplete="username" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="Password" description={tried && password.length < shortest ? undefined : 'At least 12 characters'} error={tried && password.length < shortest ? 'Use at least 12 characters.' : undefined}>
+          <Field label={reset ? 'New password' : 'Password'} description={tried && password.length < shortest ? undefined : 'At least 12 characters'} error={tried && password.length < shortest ? 'Use at least 12 characters.' : undefined}>
             <Input name="password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
         </div>
         <div className="flex items-center gap-2 pt-4">
           <span className="flex-1" />
-          <Button type="submit" appearance="primary" disabled={busy}>Create account</Button>
+          <Button type="submit" appearance="primary" disabled={busy}>{reset ? 'Set password' : 'Create account'}</Button>
         </div>
       </form>
     </Frame>

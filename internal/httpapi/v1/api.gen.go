@@ -453,7 +453,7 @@ type ServerInterface interface {
 	// SignIn Sign in with name and password. A wrong name and a wrong password answer the same.
 	// (POST /session)
 	SignIn(w http.ResponseWriter, r *http.Request)
-	// GetSetup Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else.
+	// GetSetup Whether setup is needed, and which kind, so the web app knows what to show. Says nothing else, no name.
 	// (GET /setup)
 	GetSetup(w http.ResponseWriter, r *http.Request)
 	// SetUp Make the first admin with the code from the log. Works once; reset-admin makes a new code.
@@ -1264,6 +1264,9 @@ type GetSetupResponseObject interface {
 type GetSetup200JSONResponse struct {
 	// Needed True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds.
 	Needed bool `json:"needed"`
+
+	// Reset True when the live code came from reset-admin: an admin exists, and setup gives them a new password. False otherwise, also when needed is false.
+	Reset bool `json:"reset"`
 }
 
 func (response GetSetup200JSONResponse) VisitGetSetupResponse(w http.ResponseWriter) error {
@@ -1563,7 +1566,7 @@ type StrictServerInterface interface {
 	// SignIn Sign in with name and password. A wrong name and a wrong password answer the same.
 	// (POST /session)
 	SignIn(ctx context.Context, request SignInRequestObject) (SignInResponseObject, error)
-	// GetSetup Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else.
+	// GetSetup Whether setup is needed, and which kind, so the web app knows what to show. Says nothing else, no name.
 	// (GET /setup)
 	GetSetup(ctx context.Context, request GetSetupRequestObject) (GetSetupResponseObject, error)
 	// SetUp Make the first admin with the code from the log. Works once; reset-admin makes a new code.

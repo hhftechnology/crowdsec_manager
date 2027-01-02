@@ -28,7 +28,7 @@ paths:
   /setup:
     get:
       operationId: getSetup
-      summary: Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else.
+      summary: Whether setup is needed, and which kind, so the web app knows what to show. Says nothing else, no name.
       x-role: none
       security: []
       responses:
@@ -38,9 +38,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [needed]
+                required: [needed, reset]
                 properties:
                   needed: { type: boolean, description: 'True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds.' }
+                  reset: { type: boolean, description: 'True when the live code came from reset-admin: an admin exists, and setup gives them a new password. False otherwise, also when needed is false.' }
         default: { $ref: '#/components/responses/Problem' }
     post:
       operationId: setUp

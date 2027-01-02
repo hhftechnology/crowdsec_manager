@@ -23,7 +23,7 @@ const useStart = (enabled: boolean) => useQuery({
   queryFn: async () => {
     const setup = await api.GET('/setup')
     if (!setup.data) throw new Error('no answer')
-    if (setup.data.needed) return 'setup' as const
+    if (setup.data.needed) return setup.data.reset ? ('reset' as const) : ('setup' as const)
     const me = await api.GET('/me')
     if (me.data) {
       session.signedIn(me.data)
@@ -41,8 +41,9 @@ function Choose() {
   const start = useStart(now.state === 'unknown')
 
   if (now.state === 'signed-in') return outside.has(path) ? <Redirect to="/all/home" replace /> : <Shell />
-  if (now.state === 'signed-out' || start.data === 'out' || (start.data === 'setup' && path === '/sign-in')) return <SignIn />
-  if (start.data === 'setup') return path === '/setup' ? <Setup /> : <Redirect to="/setup" replace />
+  const setup = start.data === 'setup' || start.data === 'reset'
+  if (now.state === 'signed-out' || start.data === 'out' || (setup && path === '/sign-in')) return <SignIn />
+  if (setup) return path === '/setup' ? <Setup reset={start.data === 'reset'} /> : <Redirect to="/setup" replace />
   return <Waiting failed={start.isError} retry={() => void start.refetch()} />
 }
 

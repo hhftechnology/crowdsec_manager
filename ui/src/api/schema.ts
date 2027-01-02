@@ -45,7 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else. */
+        /** Whether setup is needed, and which kind, so the web app knows what to show. Says nothing else, no name. */
         get: operations["getSetup"];
         put?: never;
         /** Make the first admin with the code from the log. Works once; reset-admin makes a new code. */
@@ -371,6 +371,8 @@ export interface operations {
                     "application/json": {
                         /** @description True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds. */
                         needed: boolean;
+                        /** @description True when the live code came from reset-admin: an admin exists, and setup gives them a new password. False otherwise, also when needed is false. */
+                        reset: boolean;
                     };
                 };
             };
