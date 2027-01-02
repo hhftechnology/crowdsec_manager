@@ -23,7 +23,7 @@ import (
 
 // tools are the commands of hosttest. A policy file can't allow them, so this one is made here.
 func tools() []string {
-	return []string{"cat", "chown", "dd", "grep", "head", "ln", "ls", "mkdir", "printf", "stat", "tail", "test", "true", "sh"}
+	return []string{"cat", "chmod", "chown", "dd", "grep", "head", "ln", "ls", "mkdir", "printf", "stat", "tail", "test", "true", "sh"}
 }
 
 func machine(t *testing.T) *local.Host {
@@ -59,7 +59,7 @@ func (f *fakeHost) ReadFile(context.Context, string, string) ([]byte, error) {
 	return nil, f.err
 }
 
-func (f *fakeHost) WriteFile(context.Context, string, string, []byte, fs.FileMode) error {
+func (f *fakeHost) WriteFile(context.Context, string, string, []byte, fs.FileMode, *host.Sum) error {
 	f.calls.Add(1)
 	return f.err
 }
@@ -87,7 +87,7 @@ func each(ctx context.Context, h host.Host, target string) map[string]error {
 	}
 	return map[string]error{
 		"exec": h.Exec(ctx, target, []string{"cscli"}, nil, nil, nil), "read": readErr, "service": statusErr, "logs": logErr,
-		"write": h.WriteFile(ctx, target, "/etc/crowdsec/f", []byte("x"), 0o600),
+		"write": h.WriteFile(ctx, target, "/etc/crowdsec/f", []byte("x"), 0o600, nil),
 	}
 }
 
@@ -102,7 +102,7 @@ func TestErrorsKeepTheirKind(t *testing.T) {
 	c, _ := connect(t, agent.Handler("v3", boxed(), fake, nil))
 	h := helper.NewHost(c)
 	kinds := []error{
-		host.ErrNotFound, host.ErrTooLarge, host.ErrNotAllowed, host.ErrNotDurable, context.Canceled, context.DeadlineExceeded,
+		host.ErrNotFound, host.ErrTooLarge, host.ErrNotAllowed, host.ErrNotDurable, host.ErrChanged, context.Canceled, context.DeadlineExceeded,
 	}
 	for _, want := range kinds {
 		fake.err = fmt.Errorf("what the host said: %w", want)
@@ -155,7 +155,7 @@ func TestNotInTheFile(t *testing.T) {
 	}
 	for what, err := range map[string]error{
 		"sh":      h.Exec(t.Context(), "edge", []string{"sh", "-c", "id"}, strings.NewReader("x"), nil, nil),
-		"program": h.WriteFile(t.Context(), "edge", dir+"/f", nil, 0o755),
+		"program": h.WriteFile(t.Context(), "edge", dir+"/f", nil, 0o755, nil),
 	} {
 		if !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("%s: err = %v", what, err)
@@ -171,7 +171,7 @@ func TestNotInTheFile(t *testing.T) {
 		if got, err := h.ReadFile(t.Context(), "edge", path); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("read %.40q = %q, %v", path, got, err)
 		}
-		if err := h.WriteFile(t.Context(), "edge", path, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+		if err := h.WriteFile(t.Context(), "edge", path, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("write %.40q: %v", path, err)
 		}
 	}

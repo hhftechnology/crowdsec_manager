@@ -66,7 +66,8 @@ type errorKind struct {
 func errorKinds() []errorKind {
 	return []errorKind{
 		{"not_durable", host.ErrNotDurable}, {"not_allowed", host.ErrNotAllowed}, {"not_found", host.ErrNotFound},
-		{"too_large", host.ErrTooLarge}, {"deadline", context.DeadlineExceeded}, {"canceled", context.Canceled},
+		{"changed", host.ErrChanged}, {"too_large", host.ErrTooLarge},
+		{"deadline", context.DeadlineExceeded}, {"canceled", context.Canceled},
 	}
 }
 

@@ -72,7 +72,7 @@ func TestAnswer(t *testing.T) {
 
 func TestErrorsGoOverTheLine(t *testing.T) {
 	all := []error{
-		host.ErrNotFound, host.ErrTooLarge, host.ErrNotAllowed, host.ErrNotDurable, context.Canceled, context.DeadlineExceeded,
+		host.ErrNotFound, host.ErrTooLarge, host.ErrNotAllowed, host.ErrNotDurable, host.ErrChanged, context.Canceled, context.DeadlineExceeded,
 	}
 	arrives := func(err error) error {
 		t.Helper()

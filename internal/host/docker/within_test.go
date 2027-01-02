@@ -41,7 +41,7 @@ func TestWithin(t *testing.T) {
 			t.Errorf("read %s = %q, %v", name, got, err)
 		}
 	}
-	if err := c.WriteFile(t.Context(), "web", "/etc/mine/fresh", []byte("x"), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), "web", "/etc/mine/fresh", []byte("x"), 0o600, nil); err != nil {
 		t.Errorf("a new file inside: %v", err)
 	}
 	// The client it came from keeps its rights.
@@ -62,7 +62,7 @@ func TestOutsideOfWithin(t *testing.T) {
 			if got, err := c.ReadFile(t.Context(), "web", p); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("%s: read %s = %q, %v, want ErrNotAllowed", name, p, got, err)
 			}
-			if err := c.WriteFile(t.Context(), "web", p, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+			if err := c.WriteFile(t.Context(), "web", p, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("%s: write %s: %v, want ErrNotAllowed", name, p, err)
 			}
 		}

@@ -58,8 +58,8 @@ func (f *fakeHost) ReadFile(_ context.Context, target, path string) ([]byte, err
 	return []byte("text of " + path), f.err
 }
 
-func (f *fakeHost) WriteFile(_ context.Context, target, path string, data []byte, mode fs.FileMode) error {
-	f.note("write", target, path, string(data), mode.String())
+func (f *fakeHost) WriteFile(_ context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
+	f.note("write", target, path, string(data), mode.String(), fmt.Sprint(seen != nil && *seen == host.Sum{1}))
 	return f.err
 }
 
@@ -88,8 +88,8 @@ func (w within) ReadFile(ctx context.Context, target, path string) ([]byte, erro
 	return w.fakeHost.ReadFile(ctx, target, path+" in "+w.folders)
 }
 
-func (w within) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
-	return w.fakeHost.WriteFile(ctx, target, path+" in "+w.folders, data, mode)
+func (w within) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
+	return w.fakeHost.WriteFile(ctx, target, path+" in "+w.folders, data, mode, seen)
 }
 
 // stream is an answer of HTTP/2, which knows time limits.
@@ -158,8 +158,9 @@ func TestOperations(t *testing.T) {
 	for _, c := range []struct{ method, path, body, asked, out string }{
 		{"POST", "/exec/edge", command(t, "cscli", "version", "a b") + "ignored", "exec crowdsec cscli version a b", ""},
 		{"GET", "/file/edge?path=/etc/crowdsec/a%20b", "", "read crowdsec /etc/crowdsec/a b in [/etc/crowdsec]", "text of /etc/crowdsec/a b in [/etc/crowdsec]"},
-		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=640", "new", "write crowdsec /etc/crowdsec/f in [/etc/crowdsec] new -rw-r-----", ""},
-		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=600", "", "write crowdsec /etc/crowdsec/f in [/etc/crowdsec]  -rw-------", ""},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=640", "new", "write crowdsec /etc/crowdsec/f in [/etc/crowdsec] new -rw-r----- false", ""},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=600", "", "write crowdsec /etc/crowdsec/f in [/etc/crowdsec]  -rw------- false", ""},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=0&seen=01" + strings.Repeat("00", 31), "", "write crowdsec /etc/crowdsec/f in [/etc/crowdsec]  ---------- true", ""},
 		{"POST", "/service/edge/status", "", "status crowdsec", ""},
 		{"POST", "/service/edge/reload", "", "reload crowdsec", ""},
 		{"POST", "/service/edge/restart", "", "restart crowdsec", ""},
@@ -253,6 +254,9 @@ func TestRefused(t *testing.T) {
 		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=4644", "x"},
 		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=-1", "x"},
 		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=rw", "x"},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=600&seen=", "x"},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=600&seen=0102", "x"},
+		{"PUT", "/file/edge?path=/etc/crowdsec/f&mode=600&seen=new", "x"},
 	} {
 		if got := ask(t, h, c.method, c.path, c.body); got.result.Err() == nil {
 			t.Errorf("%s %s %q: accepted", c.method, c.path, c.body)

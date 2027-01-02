@@ -118,5 +118,5 @@ func writePolicy(ctx context.Context, file string, p Policy) error {
 	if err != nil {
 		return err
 	}
-	return machine.WriteFile(ctx, "", file, append(text, '\n'), 0o600)
+	return machine.WriteFile(ctx, "", file, append(text, '\n'), 0o600, new(host.Sum))
 }

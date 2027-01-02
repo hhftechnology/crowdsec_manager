@@ -4,6 +4,7 @@ package helper
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,17 +111,20 @@ func (h *remote) ReadFile(ctx context.Context, target, path string) ([]byte, err
 	return data, nil
 }
 
-func (h *remote) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
+func (h *remote) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
 	if len(data) > maxFile {
 		return fmt.Errorf("write %s: %w", path, host.ErrTooLarge)
 	}
 	if err := checkPath(path); err != nil {
 		return err
 	}
+	query := url.Values{"path": {path}, "mode": {strconv.FormatUint(uint64(mode.Perm()), 8)}}
+	if seen != nil {
+		query.Set("seen", hex.EncodeToString(seen[:]))
+	}
 	_, err := h.text(ctx, target, question{
 		method: http.MethodPut, path: "/file/" + url.PathEscape(target), limit: agent.FileTime,
-		query: url.Values{"path": {path}, "mode": {strconv.FormatUint(uint64(mode.Perm()), 8)}},
-		body:  bytes.NewReader(data), size: int64(len(data)),
+		query: query, body: bytes.NewReader(data), size: int64(len(data)),
 	}, 0)
 	if err != nil {
 		return fmt.Errorf("through the helper: %w", err)

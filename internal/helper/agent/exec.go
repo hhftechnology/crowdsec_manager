@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -84,6 +85,10 @@ func (s *server) writeFile(ctx context.Context, r *http.Request, _ *link.Answer,
 	if mode&0o111 != 0 && !p.Programs {
 		return link.Result{}, fmt.Errorf("mode %o would make the file a program: %w", mode, host.ErrNotAllowed)
 	}
+	seen, err := lastSeen(r)
+	if err != nil {
+		return link.Result{}, err
+	}
 	path, done, err := s.file(ctx, r, p)
 	if err != nil {
 		return link.Result{}, err
@@ -93,5 +98,18 @@ func (s *server) writeFile(ctx context.Context, r *http.Request, _ *link.Answer,
 	if _, err := io.ReadFull(r.Body, data); err != nil {
 		return link.Result{}, fmt.Errorf("receive the new text: %w", err)
 	}
-	return link.Result{}, p.files.WriteFile(ctx, p.target(), path, data, fs.FileMode(mode))
+	return link.Result{}, p.files.WriteFile(ctx, p.target(), path, data, fs.FileMode(mode), seen)
+}
+
+// lastSeen is what the manager believes to be in the file, or nil if it did not say.
+func lastSeen(r *http.Request) (*host.Sum, error) {
+	query := r.URL.Query()
+	if !query.Has("seen") {
+		return nil, nil
+	}
+	raw, err := hex.DecodeString(query.Get("seen"))
+	if err != nil || len(raw) != len(host.Sum{}) {
+		return nil, errors.New("what was last seen in the file is not a SHA-256")
+	}
+	return new(host.Sum(raw)), nil
 }
