@@ -1,5 +1,5 @@
 # The checks. People and CI run these same targets.
-.PHONY: check check-go check-ui check-api generate budgets
+.PHONY: check check-go check-ui check-api generate budgets check-proxies
 
 check: check-go check-ui check-api
 
@@ -22,3 +22,17 @@ generate:
 
 budgets:
 	node scripts/check-budgets.mjs
+
+# The proxy container tests in test/containers, with real proxies and CrowdSec in Docker:
+# a changed module's, or all of them when the lab or the job changed. PROXY_BASE is what
+# to compare with; empty runs all of them.
+PROXY_BASE ?= origin/v3
+check-proxies:
+	@set -e; \
+	if [ -n "$(PROXY_BASE)" ]; then changed=$$(git diff --name-only "$(PROXY_BASE)...HEAD"); else changed=checks.mk; fi; \
+	cd test/containers; \
+	out=$$(gofmt -l .) && test -z "$$out" || { echo "$$out"; echo "run gofmt -w"; exit 1; }; \
+	go vet -tags proxies ./...; \
+	tags=$$(printf '%s\n' "$$changed" | go run ./proxylab/proxytags); \
+	if [ -z "$$tags" ]; then echo "No proxy module and no part of the lab changed."; \
+	else echo "Proxy tests: $$tags"; go test -race -shuffle=on -count=1 -timeout 25m -tags "$$tags" ./...; fi

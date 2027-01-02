@@ -35,11 +35,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go.mod }
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  # Real proxies and CrowdSec in Docker (test/containers): the tests of each changed proxy
+  # module, or all of them when the lab changed. Pushes run all of them.
+  proxies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 } # to compare with the base
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: test/containers/go.mod, cache-dependency-path: test/containers/go.sum }
+      - run: make -f checks.mk check-proxies PROXY_BASE="$BASE"
+        env: { BASE: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}" }
   # One name to require in branch protection. Red unless every needed job succeeded.
   all-checks:
     if: always()
-    needs: [check, vulnerabilities]
+    needs: [check, vulnerabilities, proxies]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.check.result }}" = success && test "${{ needs.vulnerabilities.result }}" = success
+      - run: test "${{ needs.check.result }}" = success && test "${{ needs.vulnerabilities.result }}" = success && test "${{ needs.proxies.result }}" = success
