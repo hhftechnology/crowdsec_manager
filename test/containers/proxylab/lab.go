@@ -6,6 +6,7 @@
 package proxylab
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -66,7 +67,10 @@ type Lab struct {
 const settle = 5 * time.Second
 
 // Start runs CrowdSec from the image crowdsec, the backend, the visitor and
-// the proxy. Everything is removed when the test ends.
+// the proxy. Everything is removed when the test ends, also when it fails; a
+// test killed by go test's -timeout leaves its containers behind, labelled.
+// A test that starts a lab can't run in parallel with other tests: the lab
+// turns off the library's own cleaning container for the whole test binary.
 func Start(t *testing.T, p Proxy, crowdsec string) *Lab {
 	t.Helper()
 	// The library's cleaning container is not pinned by digest. We clean up ourselves.
@@ -89,7 +93,7 @@ func Start(t *testing.T, p Proxy, crowdsec string) *Lab {
 		return []testcontainers.ContainerCustomizer{network.WithNetwork([]string{alias}, nw), testcontainers.WithLabels(labels)}
 	}
 
-	l.CrowdSec = run(ctx, t, "CrowdSec", crowdsec, append(on("crowdsec"),
+	l.run(ctx, t, &l.CrowdSec, "CrowdSec", crowdsec, append(on("crowdsec"),
 		testcontainers.WithEnv(map[string]string{
 			"DISABLE_ONLINE_API":   "true",
 			"DISABLE_AGENT":        "true",
@@ -104,11 +108,11 @@ func Start(t *testing.T, p Proxy, crowdsec string) *Lab {
 	}
 
 	nginx := ref(t, "nginx")
-	l.Backend = run(ctx, t, "backend", nginx, append(on("backend"),
+	l.run(ctx, t, &l.Backend, "backend", nginx, append(on("backend"),
 		testcontainers.WithWaitStrategyAndDeadline(time.Minute, wait.ForExec([]string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"})),
 	)...)
 
-	l.Client = run(ctx, t, "visitor", ref(t, "curl"), append(on("client"),
+	l.run(ctx, t, &l.Client, "visitor", ref(t, "curl"), append(on("client"),
 		testcontainers.WithEntrypoint("sleep", "infinity"),
 	)...)
 	l.ClientIP = address(ctx, t, l.Client, l.network)
@@ -117,11 +121,12 @@ func Start(t *testing.T, p Proxy, crowdsec string) *Lab {
 	if p.Options != nil {
 		options = p.Options(l)
 	}
-	l.Proxy = run(ctx, t, p.Name, p.Image, append(on(ProxyHost), options...)...)
+	l.run(ctx, t, &l.Proxy, p.Name, p.Image, append(on(ProxyHost), options...)...)
 
+	// Registered after the containers, so it runs before they are removed.
 	t.Cleanup(func() {
 		if t.Failed() {
-			l.printLogs(t)
+			l.printLogs(context.Background(), t)
 		}
 	})
 	return l
@@ -259,14 +264,19 @@ func execute(ctx context.Context, c testcontainers.Container, args ...string) (s
 	return out.String(), code, nil
 }
 
-func run(ctx context.Context, t *testing.T, what, image string, options ...testcontainers.ContainerCustomizer) testcontainers.Container {
+// run starts one container into *c. When it doesn't start or doesn't get
+// ready, the test stops with the last lines of the proxy and of CrowdSec.
+func (l *Lab) run(ctx context.Context, t *testing.T, c *testcontainers.Container, what, image string, options ...testcontainers.ContainerCustomizer) {
 	t.Helper()
-	c, err := testcontainers.Run(ctx, image, options...)
-	testcontainers.CleanupContainer(t, c)
+	started, err := testcontainers.Run(ctx, image, options...)
+	testcontainers.CleanupContainer(t, started)
+	if started != nil {
+		*c = started
+	}
 	if err != nil {
+		l.printLogs(ctx, t)
 		t.Fatalf("start %s (%s): %v", what, image, err)
 	}
-	return c
 }
 
 func address(ctx context.Context, t *testing.T, c testcontainers.Container, network string) string {
@@ -302,24 +312,47 @@ func random(t *testing.T) string {
 
 // printLogs shows the end of what the proxy and CrowdSec wrote, for a failed
 // test. The bouncer key in them, if any, was made for this lab alone.
-func (l *Lab) printLogs(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (l *Lab) printLogs(ctx context.Context, t *testing.T) {
+	t.Log(l.lastLines(ctx))
+}
+
+// lastLines returns the last 40 lines of the proxy and of CrowdSec.
+func (l *Lab) lastLines(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	for what, c := range map[string]testcontainers.Container{l.proxy.Name: l.Proxy, "CrowdSec": l.CrowdSec} {
-		if c == nil {
+	var out strings.Builder
+	for _, c := range []struct {
+		what string
+		c    testcontainers.Container
+	}{{l.proxy.Name, l.Proxy}, {"CrowdSec", l.CrowdSec}} {
+		if c.c == nil {
 			continue
 		}
-		r, err := c.Logs(ctx)
+		r, err := c.c.Logs(ctx)
 		if err != nil {
-			t.Logf("logs of %s: %v", what, err)
+			fmt.Fprintf(&out, "logs of %s: %v\n", c.what, err)
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(r, 1<<20))
+		lines, err := tail(r, 40)
 		_ = r.Close()
-		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-		if len(lines) > 40 {
-			lines = lines[len(lines)-40:]
+		fmt.Fprintf(&out, "last lines of %s:\n%s\n", c.what, strings.Join(lines, "\n"))
+		if err != nil {
+			fmt.Fprintf(&out, "(read: %v)\n", err)
 		}
-		t.Logf("last lines of %s:\n%s", what, strings.Join(lines, "\n"))
 	}
+	return out.String()
+}
+
+// tail keeps the last n lines of r, holding no more than n at a time.
+func tail(r io.Reader, n int) ([]string, error) {
+	ring := make([]string, 0, n)
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 64<<10), 1<<20)
+	for s.Scan() {
+		if len(ring) == n {
+			ring = append(ring[:0], ring[1:]...)
+		}
+		ring = append(ring, s.Text())
+	}
+	return ring, s.Err()
 }

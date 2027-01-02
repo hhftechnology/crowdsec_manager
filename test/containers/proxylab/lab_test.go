@@ -128,3 +128,14 @@ func left(t *testing.T, id string) (containers, networks int) {
 	}
 	return len(c.Items), len(n.Items)
 }
+
+// A failed test shows what the proxy and CrowdSec wrote.
+func TestLabShowsTheLogs(t *testing.T) {
+	l := Start(t, plainNginx(t), images.CrowdSec()[0])
+	got := l.lastLines(t.Context())
+	for _, want := range []string{"last lines of plain Nginx:", "start worker process", "last lines of CrowdSec:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("logs have no %q:\n%s", want, got)
+		}
+	}
+}
