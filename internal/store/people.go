@@ -19,6 +19,9 @@ var (
 	ErrNoPerson = errors.New("no such person")
 	// ErrNoAdminCode means the reset code is wrong, was used, or ended.
 	ErrNoAdminCode = errors.New("no such code")
+	// ErrPasswordChanged means the password that was checked is no longer the person's, so no session
+	// is made: reset-admin may have run while the check was waiting.
+	ErrPasswordChanged = errors.New("the password changed while it was checked; sign in again")
 	// ErrNoSession means the session is unknown or ended.
 	ErrNoSession = errors.New("no such session")
 	// ErrNoToken means the token is unknown or was deleted.
@@ -217,10 +220,15 @@ func (db *DB) AdminCodeWaits(ctx context.Context, code []byte, now time.Time) (b
 	return waits, nil
 }
 
-// AddSession stores the SHA-256 of a new session for a person.
-func (db *DB) AddSession(ctx context.Context, hash []byte, person int64, at time.Time) error {
-	if _, err := db.write.ExecContext(ctx, "INSERT INTO session (hash, person, made, used) VALUES (?, ?, ?, ?)", hash, person, at.Unix(), at.Unix()); err != nil {
-		return fmt.Errorf("add a session to %s: %w", db.path, err)
+// AddSession stores the SHA-256 of a new session for a person, in the same step as it makes sure
+// that password, the hash that was checked, is still theirs. Otherwise it is ErrPasswordChanged.
+func (db *DB) AddSession(ctx context.Context, hash []byte, person int64, password string, at time.Time) error {
+	err := db.inTx(ctx, "add a session", func(tx *sql.Tx) error {
+		return changedOne(tx.ExecContext(ctx, "INSERT INTO session (hash, person, made, used) SELECT ?, id, ?, ? FROM person WHERE id = ? AND password = ?",
+			hash, at.Unix(), at.Unix(), person, password))(ErrPasswordChanged)
+	})
+	if err != nil {
+		return err
 	}
 	return nil
 }

@@ -32,6 +32,8 @@ type Person struct {
 	Name  string
 	Role  Role
 	Token int64
+
+	checked string // the password hash that this person just proved, for Start
 }
 
 var (
@@ -120,19 +122,22 @@ func (s *Service) SignIn(ctx context.Context, visitor netip.Addr, name, password
 		return "", ErrSignInFailed
 	}
 	outcome = tryOK
+	signedIn := person(p)
+	signedIn.checked = hashed
 	if err := s.db.DeleteOldSessions(ctx, now.Add(-idle), now.Add(-lifetime)); err != nil {
 		s.log.WarnContext(ctx, "Ended sessions could not be deleted", "err", err)
 	}
-	return s.Start(ctx, person(p))
+	return s.Start(ctx, signedIn)
 }
 
-// Start makes a new session for someone who proved who they are.
+// Start makes a new session for someone who just proved who they are, as SignIn and Setup.Use return
+// them. It fails when their password changed meanwhile, for example by reset-admin.
 func (s *Service) Start(ctx context.Context, p Person) (string, error) {
 	raw := make([]byte, secretSize)
 	if _, err := rand.Read(raw); err != nil {
 		return "", fmt.Errorf("make a session: %w", err)
 	}
-	if err := s.db.AddSession(ctx, hashOf(raw), p.ID, time.Now()); err != nil {
+	if err := s.db.AddSession(ctx, hashOf(raw), p.ID, p.checked, time.Now()); err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil

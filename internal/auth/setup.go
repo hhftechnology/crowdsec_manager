@@ -97,7 +97,9 @@ func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, e
 	}
 	s.code = "" // an admin can sign in now, so the code of the log has done its work
 	s.log.InfoContext(ctx, "An admin was set up", "name", p.Name)
-	return person(p), nil
+	admin := person(p)
+	admin.checked = hashed
+	return admin, nil
 }
 
 // resetWaits returns nil when code is a reset code that works, and else the error for the answer.

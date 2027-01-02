@@ -84,7 +84,7 @@ func TestSessionsLastAndEnd(t *testing.T) {
 	db := open(t, t.TempDir())
 	p, _ := db.ClaimAdmin(t.Context(), nil, "maya", "h", startTime())
 	id := sum("session one")
-	if err := db.AddSession(t.Context(), id, p.ID, startTime()); err != nil {
+	if err := db.AddSession(t.Context(), id, p.ID, "h", startTime()); err != nil {
 		t.Fatal(err)
 	}
 	week, month := 7*24*time.Hour, 30*24*time.Hour
@@ -118,8 +118,8 @@ func TestUnusedSessionEnds(t *testing.T) {
 	db := open(t, t.TempDir())
 	p, _ := db.ClaimAdmin(t.Context(), nil, "maya", "h", startTime())
 	a, b := sum("a"), sum("b")
-	_ = db.AddSession(t.Context(), a, p.ID, startTime())
-	_ = db.AddSession(t.Context(), b, p.ID, startTime())
+	_ = db.AddSession(t.Context(), a, p.ID, "h", startTime())
+	_ = db.AddSession(t.Context(), b, p.ID, "h", startTime())
 	now := startTime().Add(8 * 24 * time.Hour)
 	if _, err := db.SessionOf(t.Context(), a, now, now.Add(-7*24*time.Hour), now.Add(-30*24*time.Hour)); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("unused for 8 days: %v", err)
@@ -194,8 +194,8 @@ func TestResetAdminKeepsOthers(t *testing.T) {
 	db := open(t, t.TempDir())
 	admin, _ := db.ClaimAdmin(t.Context(), nil, "maya", "old", startTime())
 	ben, _ := db.AddPerson(t.Context(), Person{Name: "ben", Role: 2, Made: startTime()}, "bens")
-	_ = db.AddSession(t.Context(), sum("maya's"), admin.ID, startTime())
-	_ = db.AddSession(t.Context(), sum("ben's"), ben.ID, startTime())
+	_ = db.AddSession(t.Context(), sum("maya's"), admin.ID, "old", startTime())
+	_ = db.AddSession(t.Context(), sum("ben's"), ben.ID, "bens", startTime())
 
 	got, err := db.ResetAdmin(t.Context(), "", sum("code"), startTime().Add(time.Hour))
 	if err != nil || got.ID != admin.ID {
@@ -258,5 +258,23 @@ func TestResetWithoutAnyAdmin(t *testing.T) {
 	}
 	if waiting, _ := db.AdminCodeWaits(t.Context(), nil, startTime().Add(2*time.Hour)); waiting {
 		t.Fatal("an ended code still waits")
+	}
+}
+
+func TestNoSessionForAPasswordThatChanged(t *testing.T) {
+	db := open(t, t.TempDir())
+	p, _ := db.ClaimAdmin(t.Context(), nil, "maya", "checked", startTime())
+	if _, err := db.ResetAdmin(t.Context(), "", sum("code"), startTime().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// A sign-in that checked the old password before the reset comes to store its session now.
+	if err := db.AddSession(t.Context(), sum("late"), p.ID, "checked", startTime()); !errors.Is(err, ErrPasswordChanged) {
+		t.Fatalf("a session for a password that is gone: %v", err)
+	}
+	if err := db.AddSession(t.Context(), sum("none"), p.ID, "", startTime()); !errors.Is(err, ErrPasswordChanged) {
+		t.Fatalf("a session without a password: %v", err)
+	}
+	if n := number(t, db.read, "SELECT count(*) FROM session"); n != 0 {
+		t.Fatalf("%d sessions", n)
 	}
 }

@@ -173,3 +173,25 @@ func TestSetupRefusesLongValues(t *testing.T) {
 		t.Fatalf("long password: %v", err)
 	}
 }
+
+func TestNoSessionAfterAResetInBetween(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s, code := newSetup(t, db)
+	svc := newService(t, db)
+	p, err := s.Use(t.Context(), code, "maya", goodPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ResetAdmin(t.Context(), db, ""); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := svc.Start(t.Context(), p); err == nil {
+		if _, ok := svc.Who(withSession(id)); ok {
+			t.Fatal("a session was made for the password that reset-admin took")
+		}
+		t.Fatal("a session was stored for the password that reset-admin took")
+	}
+	if _, err := svc.Start(t.Context(), Person{ID: p.ID, Name: "maya", Role: Admin}); err == nil {
+		t.Fatal("a session was started for someone who proved nothing")
+	}
+}
