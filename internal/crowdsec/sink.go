@@ -21,7 +21,9 @@ type Sink interface {
 	Delete(ctx context.Context, id int64) error
 	// Skip reports one decision that can't be used, for the log. The answer goes on without it.
 	Skip(ctx context.Context, problem *DecisionError)
-	// Commit makes the whole answer visible at once. It is not called if anything failed.
+	// Commit ends an answer that was read completely. It is not called if anything failed.
+	// Changes become visible here, all at once. The bans of a full answer may be visible earlier,
+	// because they are too many to hold back, but only Commit removes those that are not in it.
 	Commit(ctx context.Context) error
 }
 

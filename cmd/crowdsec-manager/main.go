@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/hhftechnology/crowdsec-manager/internal/platform"
+	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
 
 // version is set by the release build with -ldflags -X main.version.
@@ -64,15 +66,41 @@ func serve(ctx context.Context, environ []string, log *slog.Logger) int {
 		log.Error("bad settings", "error", err)
 		return 1
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", health)
-	ready := func(a net.Addr) { log.Info("listening", "address", a.String()) }
-	if err := platform.Serve(ctx, cfg.Addr, mux, ready); err != nil {
+	if err := serveWith(ctx, cfg, log, siteWorkers); err != nil {
 		log.Error("server failed", "error", err)
 		return 1
 	}
 	log.Info("stopped")
 	return 0
+}
+
+// serveWith runs until ctx ends. What needs something else stops before it: first the web server and
+// the sites, then the database.
+func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeWorkers workerMaker) (err error) {
+	db, err := store.Open(ctx, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	workers, err := makeWorkers(ctx, cfg, db, log)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	var sites crew
+	defer func() {
+		stop() // the web server can also end by itself
+		err = errors.Join(err, sites.wait())
+	}()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", health)
+	return platform.Serve(ctx, cfg.Addr, mux, func(a net.Addr) {
+		log.Info("listening", "address", a.String())
+		// Not before: each start takes the key from a manager that already runs. One that is started
+		// twice by mistake finds its port in use, and then it must not have done that.
+		sites.start(ctx, workers)
+	})
 }
 
 func health(w http.ResponseWriter, _ *http.Request) {
