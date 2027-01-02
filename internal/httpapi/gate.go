@@ -208,11 +208,12 @@ func changes(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 }
 
-// fromOurPage reports whether a change may go on. Every browser of today says in Sec-Fetch-Site where a
-// request comes from, also telling http from https. An older one sends only Origin, whose scheme can be
-// checked only when the manager ends TLS itself: behind a proxy that does, a plain-http page of the same
-// host would look like ours. So there, and on plain http, such a browser is refused. A program says
-// neither, and may go on only without the browser's cookie.
+// fromOurPage reports whether a change may go on. A browser sends Sec-Fetch-Site only to https addresses
+// and localhost, and then it also tells http from https. Elsewhere, and in older browsers, there is only
+// Origin, which must name the host and port the request was sent to. An https page of that host is ours.
+// An http page is ours only when the request did not come by TLS: behind a proxy that ends TLS, a
+// plain-http page of the same host would look like ours, so a proxy that says https refuses it. A program
+// says neither, and may go on only without the browser's cookie.
 func fromOurPage(r *http.Request) bool {
 	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 0 {
 		return len(site) == 1 && site[0] == "same-origin"
@@ -223,24 +224,56 @@ func fromOurPage(r *http.Request) bool {
 		_, err := r.Cookie(sessionCookie)
 		return err != nil
 	case 1:
-		return r.TLS != nil && sameHost(origins[0], r.Host)
+		return sameHost(origins[0], r.Host, cameByTLS(r))
 	}
 	return false
 }
 
-// sameHost reports whether origin is an https page at host, the address the request was sent to.
-func sameHost(origin, host string) bool {
+// cameByTLS reports whether the browser sent the request by TLS, to us or to a proxy that says so. A
+// browser can't set these headers on a request of another page. A value we can't read counts as TLS.
+func cameByTLS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	var protos []string
+	for _, v := range r.Header.Values("X-Forwarded-Proto") {
+		protos = append(protos, strings.Split(v, ",")...)
+	}
+	for _, v := range r.Header.Values("Forwarded") {
+		for part := range strings.FieldsFuncSeq(v, func(c rune) bool { return c == ',' || c == ';' }) {
+			if k, val, ok := strings.Cut(strings.TrimSpace(part), "="); ok && strings.EqualFold(k, "proto") {
+				protos = append(protos, strings.Trim(val, `"`))
+			}
+		}
+	}
+	for _, p := range protos {
+		if !strings.EqualFold(strings.TrimSpace(p), "http") {
+			return true
+		}
+	}
+	return false
+}
+
+// sameHost reports whether origin is a page at host, the address the request was sent to. A page of plain
+// http counts only when the request did not come by TLS.
+func sameHost(origin, host string, tls bool) bool {
 	o, err := url.Parse(origin)
 	if err != nil || o.Host == "" || o.User != nil ||
 		o.Opaque != "" || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" {
 		return false // missing, "null", or not an origin at all
 	}
-	if o.Scheme != "https" {
-		return false // a page of the other scheme is another site, though the host is the same
+	var port string
+	switch {
+	case o.Scheme == "https":
+		port = "443"
+	case o.Scheme == "http" && !tls:
+		port = "80"
+	default:
+		return false // another scheme, or a plain-http page sending to us by TLS
 	}
 	// The browser leaves out the port its scheme takes by itself; the Host header may name it.
-	oh, op := splitHost(o.Host, "443")
-	hh, hp := splitHost(host, "443")
+	oh, op := splitHost(o.Host, port)
+	hh, hp := splitHost(host, port)
 	return oh != "" && strings.EqualFold(oh, hh) && op == hp
 }
 

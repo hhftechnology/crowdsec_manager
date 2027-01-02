@@ -126,7 +126,9 @@ func TestForeignOrigin(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		method, path, host, cookie, token, site string
-		tls                                     bool // the manager ends TLS itself; in most installs a proxy does
+		tls                                     bool   // the manager ends TLS itself; in most installs a proxy does
+		proxy                                   string // what a proxy that ends TLS says in X-Forwarded-Proto
+		forwarded                               string // or in Forwarded
 		origins                                 []string
 		refused                                 bool
 	}{
@@ -144,11 +146,22 @@ func TestForeignOrigin(t *testing.T) {
 		"old browser, our own TLS, IPv6 port":    {cookie: "good", tls: true, host: "[::1]:8443", origins: []string{"https://[::1]:8443"}},
 		"old browser, our own TLS, other IPv6":   {cookie: "good", tls: true, host: "[::1]:8443", origins: []string{"https://[::2]:8443"}, refused: true},
 		"old browser, our own TLS, http page":    {cookie: "good", tls: true, origins: []string{"http://csm.example"}, refused: true},
-		"old browser behind a proxy, https page": {cookie: "good", origins: []string{"https://csm.example"}, refused: true},
-		"old browser behind a proxy, http page":  {cookie: "good", origins: []string{"http://csm.example"}, refused: true},
-		"old browser behind a proxy, port 80":    {cookie: "good", host: "csm.example:80", origins: []string{"http://csm.example"}, refused: true},
-		"old browser, plain http, empty signout": {method: "DELETE", path: "/api/v1/session", cookie: "good", origins: []string{"http://csm.example"}, refused: true},
-		"old browser, signing in":                {path: "/api/v1/session", origins: []string{"http://csm.example"}, refused: true},
+		"old browser behind a proxy, https page": {cookie: "good", proxy: "https", origins: []string{"https://csm.example"}},
+		"old browser behind a proxy, other port": {cookie: "good", proxy: "https", origins: []string{"https://csm.example:8443"}, refused: true},
+		"old browser behind a proxy, http page":  {cookie: "good", proxy: "https", origins: []string{"http://csm.example"}, refused: true},
+		"proxy says Forwarded https, http page":  {cookie: "good", forwarded: `for=192.0.2.1;proto="https";host=csm.example`, origins: []string{"http://csm.example"}, refused: true},
+		"proxy says Forwarded http, http page":   {cookie: "good", forwarded: "for=192.0.2.1;proto=http", origins: []string{"http://csm.example"}},
+		"proxy says two things, http page":       {cookie: "good", proxy: "http, https", origins: []string{"http://csm.example"}, refused: true},
+		"proxy says HTTP, http page":             {cookie: "good", proxy: "HTTP", origins: []string{"http://csm.example"}},
+		"plain http on a LAN address":            {cookie: "good", host: "192.168.1.5:8080", origins: []string{"http://192.168.1.5:8080"}},
+		"plain http, another LAN address":        {cookie: "good", host: "192.168.1.5:8080", origins: []string{"http://192.168.1.6:8080"}, refused: true},
+		"plain http, IPv6 with a port":           {cookie: "good", host: "[::1]:8080", origins: []string{"http://[::1]:8080"}},
+		"plain http, IPv6, other address":        {cookie: "good", host: "[::1]:8080", origins: []string{"http://[::2]:8080"}, refused: true},
+		"plain http, port 80 named":              {cookie: "good", host: "csm.example:80", origins: []string{"http://csm.example"}},
+		"proxy https, port 80 named, http page":  {cookie: "good", proxy: "https", host: "csm.example:80", origins: []string{"http://csm.example"}, refused: true},
+		"proxy https, http page, empty signout":  {method: "DELETE", path: "/api/v1/session", cookie: "good", proxy: "https", origins: []string{"http://csm.example"}, refused: true},
+		"proxy https, http page, signing in":     {path: "/api/v1/session", proxy: "https", origins: []string{"http://csm.example"}, refused: true},
+		"plain http, signing in":                 {path: "/api/v1/session", origins: []string{"http://csm.example"}},
 		"browser: same origin":                   {cookie: "good", site: "same-origin", origins: []string{"https://csm.example"}},
 		"browser: same origin, plain http":       {cookie: "good", site: "same-origin", origins: []string{"http://csm.example"}},
 		"browser: IPv6, same origin":             {cookie: "good", site: "same-origin", host: "[::1]:8080", origins: []string{"http://[::1]:8080"}},
@@ -194,6 +207,12 @@ func TestForeignOrigin(t *testing.T) {
 			}
 			if tc.site != "" {
 				r.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			if tc.proxy != "" {
+				r.Header.Set("X-Forwarded-Proto", tc.proxy)
+			}
+			if tc.forwarded != "" {
+				r.Header.Set("Forwarded", tc.forwarded)
 			}
 			for _, o := range tc.origins {
 				r.Header.Add("Origin", o)
