@@ -38,6 +38,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else. */
+        get: operations["getSetup"];
+        put?: never;
+        /** Make the first admin with the code from the log. Works once; reset-admin makes a new code. */
+        post: operations["setUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign in with name and password. A wrong name and a wrong password answer the same. */
+        post: operations["signIn"];
+        /** Sign out. The session ends at once. */
+        delete: operations["signOut"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who is signed in, and with which role. */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/overview": {
         parameters: {
             query?: never;
@@ -142,6 +195,15 @@ export interface components {
             /** @description What to do next. */
             fix?: string;
         };
+        /**
+         * @description Each role can do everything the one before it can.
+         * @enum {string}
+         */
+        Role: "viewer" | "operator" | "admin";
+        Me: {
+            name: string;
+            role: components["schemas"]["Role"];
+        };
         Capability: {
             /** @enum {string} */
             state: "supported" | "needs_setup" | "unsupported";
@@ -156,7 +218,7 @@ export interface components {
             /** @description Used in addresses: /sites/{site}/… */
             id: string;
             name: string;
-            /** @description Its bans were read in the last 11 minutes and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else. */
+            /** @description Its bans were read in the last 38 minutes, since the manager started, and its CrowdSec takes our key. False until the first answer after a start. An offline site is still listed with everything else. */
             online: boolean;
             /** @enum {string} */
             setup: "independent" | "pangolin" | "pangolin_tunnel" | "standalone";
@@ -179,9 +241,9 @@ export interface components {
             commit: string;
             /**
              * Format: date-time
-             * @description When the code it was built from was committed.
+             * @description When the code it was built from was committed. Left out when the build does not say.
              */
-            built_at: string;
+            built_at?: string;
             /** @description Left out when there is none or the check is off. */
             newer?: string;
         };
@@ -241,7 +303,10 @@ export interface components {
         IdempotencyKey: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description csm_session: HttpOnly, SameSite=Strict, Path=/, and Secure unless the request came over plain HTTP from a private address. */
+        SessionCookie: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -283,6 +348,167 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Version"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds. */
+                        needed: boolean;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    setUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The setup code that the server wrote to its log. */
+                    code: string;
+                    name: string;
+                    /** @description 12 characters or more. No other rule. */
+                    password: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The admin exists and is signed in. */
+            201: {
+                headers: {
+                    "Set-Cookie": components["headers"]["SessionCookie"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description setup_code: the code is wrong or from before a restart. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description setup_done: an admin exists already. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    signIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    password: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Signed in. */
+            204: {
+                headers: {
+                    "Set-Cookie": components["headers"]["SessionCookie"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description sign_in_failed: the name or the password is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failures from this address or for this name. Also a right password is refused until then. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    signOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
                 };
             };
             default: components["responses"]["Problem"];
