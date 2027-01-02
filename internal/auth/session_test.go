@@ -95,7 +95,7 @@ func TestWrongNameAndWrongPasswordLookTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first error
-	for _, try := range [][2]string{{"maya", "wrong password here"}, {"nobody", goodPassword}, {"nopassword", goodPassword}, {"", ""}} {
+	for _, try := range [][2]string{{"maya", "wrong password here"}, {"nobody", goodPassword}, {"nopassword", goodPassword}} {
 		before := argon.count.Load()
 		_, err := s.SignIn(t.Context(), other(), try[0], try[1])
 		if !errors.Is(err, ErrSignInFailed) {
@@ -516,5 +516,24 @@ func TestLongNamesDontPushOutWhoWaits(t *testing.T) {
 	}
 	if _, err := s.SignIn(t.Context(), other(), "admin", goodPassword); err == nil {
 		t.Fatal("the right password got in during the wait, after a flood of long names")
+	}
+}
+
+func TestBlankNameCostsNoHash(t *testing.T) {
+	s := newService(t, openDB(t, t.TempDir()))
+	before := argon.count.Load()
+	for range 6 {
+		if _, err := s.SignIn(t.Context(), visitor(), "   ", goodPassword); !errors.Is(err, ErrSignInFailed) && err != nil {
+			if _, ok := errors.AsType[*WaitError](err); !ok {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n := argon.count.Load() - before; n != 0 {
+		t.Fatalf("a blank name was hashed %d times", n)
+	}
+	// Long names from a fresh address don't wait for the blank name's record.
+	if _, err := s.SignIn(t.Context(), other(), strings.Repeat("x", 101), goodPassword); !errors.Is(err, ErrSignInFailed) {
+		t.Fatalf("%v", err)
 	}
 }

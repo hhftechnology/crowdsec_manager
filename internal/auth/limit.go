@@ -26,13 +26,15 @@ type Limiter struct {
 	byAddress map[string]*record
 	byName    map[string]*record
 	swept     map[*map[string]*record]time.Time // when each map was last tidied
+	// The addresses and names of the tries being checked. They are apart from the records, so a try
+	// that counts nothing leaves nothing behind. There are as many as tries run at once.
+	running map[string]bool
 }
 
 type record struct {
 	fails []time.Time // the last few, oldest first
 	level uint        // how many waits in a row
 	until time.Time   // no try before this
-	busy  bool        // a try is being checked
 }
 
 // Outcomes of a try, for Begin.
@@ -44,7 +46,7 @@ const (
 
 // NewLimiter keeps at most most addresses and most names.
 func NewLimiter(most int) *Limiter {
-	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}, swept: map[*map[string]*record]time.Time{}}
+	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}, swept: map[*map[string]*record]time.Time{}, running: map[string]bool{}}
 }
 
 // Begin starts a try. Only one try at a time runs per address and per name, so guesses sent at once
@@ -57,15 +59,15 @@ func (l *Limiter) Begin(now time.Time, address netip.Addr, name string) (done fu
 		return nil, wait
 	}
 	a, n := addressKey(address), nameKey(name)
-	ra, rn := l.take(now, &l.byAddress, a), l.take(now, &l.byName, n)
-	if ra.busy || rn.busy {
+	if l.running["a"+a] || l.running["n"+n] {
 		return nil, time.Second
 	}
-	ra.busy, rn.busy = true, true
+	l.running["a"+a], l.running["n"+n] = true, true
 	return func(outcome int) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		ra.busy, rn.busy = false, false
+		delete(l.running, "a"+a)
+		delete(l.running, "n"+n)
 		switch outcome {
 		case tryFailed:
 			l.fail(now, &l.byAddress, a)
@@ -91,6 +93,16 @@ func (l *Limiter) wait(now time.Time, address netip.Addr, name string) time.Dura
 		}
 	}
 	return wait
+}
+
+// waitAddress is Wait for the address alone.
+func (l *Limiter) waitAddress(now time.Time, address netip.Addr) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := l.byAddress[addressKey(address)]; r != nil && r.until.After(now) {
+		return r.until.Sub(now)
+	}
+	return 0
 }
 
 // failAddress notes a failed try against the address alone.
@@ -151,12 +163,13 @@ func (r *record) over(now time.Time) bool {
 	if len(r.fails) > 0 && r.fails[len(r.fails)-1].After(last) {
 		last = r.fails[len(r.fails)-1]
 	}
-	return !r.busy && !r.until.After(now) && now.Sub(last) > window
+	return !r.until.After(now) && now.Sub(last) > window
 }
 
 // makeRoom keeps a map below its size. What is over goes first, looked for at most once a minute per
-// map; then records that don't make anyone wait; then the wait that ends first. When every record is
-// being checked, the map grows by one for a moment.
+// map. Then the weakest record goes: one that makes nobody wait before one that does, the fewest
+// failures first, then the wait that ends first. Only failures that each cost a hash, or as many
+// addresses, can fill a map with strong records.
 func (l *Limiter) makeRoom(now time.Time, in *map[string]*record) {
 	m := *in
 	if len(m) < l.most {
@@ -170,34 +183,37 @@ func (l *Limiter) makeRoom(now time.Time, in *map[string]*record) {
 			}
 		}
 	}
-	for k, r := range m {
-		if len(m) < l.most {
-			return
-		}
-		if !r.busy && !r.until.After(now) {
-			delete(m, k)
-		}
-	}
 	for len(m) >= l.most {
-		k, ok := soonest(m)
-		if !ok {
-			return
-		}
-		delete(m, k)
+		delete(m, weakest(now, m))
 	}
 }
 
-// soonest returns the record whose wait ends first, of those not being checked. Only a flood of
-// failures that each cost a hash can fill the map with waits.
-func soonest(m map[string]*record) (string, bool) {
+// weakest looks at up to 64 records, from where Go's walk through the map happens to start, so a full
+// map costs the same small work for each new record. A strong record goes only when all those it is
+// compared with are as strong, which a flood of weak ones never makes.
+func weakest(now time.Time, m map[string]*record) string {
 	var key string
 	var first *record
+	looked := 0
 	for k, r := range m {
-		if !r.busy && (first == nil || r.until.Before(first.until)) {
+		if first == nil || weaker(now, r, first) {
 			key, first = k, r
 		}
+		if looked++; looked == 64 {
+			break
+		}
 	}
-	return key, first != nil
+	return key
+}
+
+func weaker(now time.Time, a, b *record) bool {
+	if wa, wb := a.until.After(now), b.until.After(now); wa != wb {
+		return wb
+	}
+	if len(a.fails) != len(b.fails) {
+		return len(a.fails) < len(b.fails)
+	}
+	return a.until.Before(b.until)
 }
 
 // addressKey groups IPv6 by its /64: one home or one server gets a whole /64.

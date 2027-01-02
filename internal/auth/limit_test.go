@@ -204,3 +204,46 @@ func TestTheLongestWaitStays(t *testing.T) {
 		t.Fatalf("a failure right after the longest wait waits %v", w)
 	}
 }
+
+func TestRefusedTriesDontWipeFailures(t *testing.T) {
+	l := NewLimiter(50)
+	now := t0()
+	for range 4 {
+		l.failBoth(now, visitor(), "admin")
+	}
+	attacker := netip.MustParseAddr("192.0.2.200")
+	hold, wait := l.Begin(now, attacker, "held open")
+	if wait != 0 {
+		t.Fatal(wait)
+	}
+	for i := range 1000 { // each refused: a try from this address is running
+		if _, w := l.Begin(now, attacker, fmt.Sprint("new", i)); w == 0 {
+			t.Fatal("a second try from one address ran")
+		}
+	}
+	hold(tryUnknown)
+	for i := range 1000 { // tries that count neither way
+		if done, w := l.Begin(now, netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}), fmt.Sprint("other", i)); w == 0 {
+			done(tryUnknown)
+		}
+	}
+	l.failBoth(now, other(), "admin")
+	if w := l.Wait(now, other(), "admin"); w != time.Minute {
+		t.Fatalf("the fifth failure waits %v", w)
+	}
+}
+
+func TestFullLimiterDropsTheFewestFailures(t *testing.T) {
+	l := NewLimiter(20)
+	now := t0()
+	for range 4 {
+		l.failBoth(now, visitor(), "owner")
+	}
+	for i := range 500 { // one failure each
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, 4, byte(i >> 8), byte(i)}), fmt.Sprint("one", i))
+	}
+	l.failBoth(now, visitor(), "owner")
+	if w := l.Wait(now, other(), "owner"); w != time.Minute {
+		t.Fatalf("four failures were pushed out by names with one: wait %v", w)
+	}
+}

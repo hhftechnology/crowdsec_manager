@@ -84,10 +84,11 @@ func (s *Service) Visitor(r *http.Request) netip.Addr { return VisitorAddress(r,
 func (s *Service) SignIn(ctx context.Context, visitor netip.Addr, name, password string) (string, error) {
 	now := time.Now()
 	name = strings.TrimSpace(name)
-	if tooLong(name) || len(password) > mostPassword {
+	if name == "" || tooLong(name) || len(password) > mostPassword {
 		// Refused before the slow-down looks at the name: such tries cost no hash, so they must not
 		// be able to fill it and push out the names that wait. They count against the address.
-		if wait := s.limit.Wait(now, visitor, ""); wait > 0 {
+		// Setup never stores a blank name, so it needs no hash either.
+		if wait := s.limit.waitAddress(now, visitor); wait > 0 {
 			return "", &WaitError{Wait: wait}
 		}
 		s.limit.failAddress(now, visitor)
