@@ -29,3 +29,11 @@ test('a bad file is named with its line', () => {
   assert.equal(files, 1)
   assert.match(bad[0], /^ui\/src\/pages\/A\.tsx:2: text-white/)
 })
+
+test('a YADS file changed by hand fails the check', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'yads-'))
+  mkdirSync(path.join(root, 'ui/src/components/Button'), { recursive: true })
+  writeFileSync(path.join(root, 'ui/src/components/Button/Button.tsx'), 'changed\n')
+  writeFileSync(path.join(root, 'ui/src/components/yads.json'), JSON.stringify({ files: { 'src/components/Button/Button.tsx': '0'.repeat(64) } }))
+  assert.deepEqual(scan(root).bad, ['ui/src/components/Button/Button.tsx: changed since it was copied from YADS; copy it again instead'])
+})
