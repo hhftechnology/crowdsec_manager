@@ -111,19 +111,29 @@ func TestExactlyWhatIsKept(t *testing.T) {
 	}
 }
 
+// The ids of two runs must not meet, also when the clock stands still or was set back in between.
 func TestServerRestarted(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // in here no time passes
 		old := NewHub(1000)
-		send(old, 1, 3)
-		time.Sleep(time.Second)
+		send(old, 1, 10)
 		h := NewHub(1000)
-		for _, after := range []uint64{0, old.Last(), h.Last() + 1} { // the last: the clock was set back
+		send(h, 1, 20)
+		for _, after := range []uint64{0, old.Last(), h.Last() - 21, h.Last() + 1} {
 			got := take(t, h, after, 1)
 			if data(got) != Reload || got[0].ID != h.Last() {
 				t.Errorf("after %d: got %+v, want reload", after, got)
 			}
 		}
 	})
+}
+
+// A browser reads numbers exactly only up to 2^53.
+func TestIDsFitInABrowser(t *testing.T) {
+	for range 1000 {
+		if last := NewHub(1).Last(); last == 0 || last > 1<<52 {
+			t.Fatalf("the ids start at %d", last)
+		}
+	}
 }
 
 // One reader stops in the middle. The sender and the other reader go on, and it has to reload.

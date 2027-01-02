@@ -5,8 +5,8 @@ package events
 import (
 	"context"
 	"iter"
+	"math/rand/v2"
 	"sync"
-	"time"
 )
 
 // The kinds of events.
@@ -40,10 +40,10 @@ type Hub struct {
 	from uint64        // the id before the first event
 }
 
-// NewHub keeps the newest keep events, at least one. The ids go on from the time in milliseconds, so
-// that an id from before a restart is recognised.
+// NewHub keeps the newest keep events, at least one. The ids go on from a random number, so that an id
+// from before a restart is recognised. The time would not do: a clock can be set back.
 func NewHub(keep int) *Hub {
-	start := uint64(max(0, time.Now().UnixMilli()))
+	start := 1 + rand.Uint64N(1<<52) //nolint:gosec // no secret; a browser reads numbers exactly up to 2^53
 	return &Hub{kept: make([]Event, max(1, keep)), last: start, from: start, next: make(chan struct{})}
 }
 
