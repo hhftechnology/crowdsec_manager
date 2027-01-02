@@ -267,8 +267,9 @@ func TestTokensFromMakingToDeleting(t *testing.T) {
 	admin.want(admin.do("GET", "/tokens", nil), 200, `"name":"backup"`)
 	admin.want(admin.do("POST", "/tokens", map[string]string{"name": "more", "role": "viewer"}), 403, `"people_only"`)
 
-	b.want(b.do("POST", "/tokens", map[string]string{"name": "", "role": "viewer"}), 400, "")
-	b.want(b.do("POST", "/tokens", map[string]string{"name": "x", "role": "owner"}), 400, "")
+	b.want(b.do("POST", "/tokens", map[string]string{"name": "", "role": "viewer"}), 422, `"invalid"`)
+	b.want(b.do("POST", "/tokens", map[string]string{"name": "x", "role": "owner"}), 422, `"invalid"`)
+	b.want(b.do("POST", "/tokens", map[string]string{"name": strings.Repeat("n", 101), "role": "viewer"}), 422, `"invalid"`)
 	list := b.do("GET", "/tokens?limit=1", nil)
 	b.want(list, 200, `"name":"grafana"`)
 	if strings.Contains(list.body, "csm_") || !strings.Contains(list.body, `"next":"`) {
@@ -277,7 +278,9 @@ func TestTokensFromMakingToDeleting(t *testing.T) {
 	var page struct{ Next string }
 	_ = json.Unmarshal([]byte(list.body), &page)
 	b.want(b.do("GET", "/tokens?limit=1&cursor="+page.Next, nil), 200, `"name":"backup"`)
-	b.want(b.do("GET", "/tokens?cursor=nonsense", nil), 400, `"invalid"`)
+	for _, bad := range []string{"cursor=nonsense", "cursor=%2B1", "cursor=0", "limit=0", "limit=201", "limit=-5"} {
+		b.want(b.do("GET", "/tokens?"+bad, nil), 400, `"invalid"`)
+	}
 
 	b.want(b.do("DELETE", "/tokens/"+fmt.Sprint(grafana.Token.ID), nil), 204, "")
 	p.want(p.do("GET", "/me", nil), 401, `"sign_in"`)
@@ -294,4 +297,58 @@ func TestMyAddressAndSignOutCookie(t *testing.T) {
 	if c := a.header.Get("Set-Cookie"); !strings.Contains(c, "csm_session=;") || !strings.Contains(c, "Max-Age=0") {
 		t.Fatalf("the browser keeps the old cookie: %q", c)
 	}
+}
+
+func TestEveryTokenCanBeListed(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	b.want(b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password}), 201, "")
+	maya, _, _ := m.db.PersonByName(t.Context(), "maya")
+	for i := range 201 {
+		if _, err := m.db.AddToken(t.Context(), []byte(fmt.Sprintf("%032d", i)), store.Token{Name: fmt.Sprint("t", i), Role: 1, ByID: maya.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page struct {
+		Items []struct{ Name string }
+		Next  string
+	}
+	a := b.do("GET", "/tokens?limit=200", nil)
+	_ = json.Unmarshal([]byte(a.body), &page)
+	if len(page.Items) != 200 || page.Next == "" {
+		t.Fatalf("%d items, next %q", len(page.Items), page.Next)
+	}
+	a = b.do("GET", "/tokens?limit=200&cursor="+page.Next, nil)
+	page.Next = ""
+	_ = json.Unmarshal([]byte(a.body), &page)
+	if len(page.Items) != 1 || page.Items[0].Name != "t200" || page.Next != "" {
+		t.Fatalf("the last page: %s", a.body)
+	}
+}
+
+func TestTokensOfOthersRoles(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	b.want(b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password}), 201, "")
+	op := m.program(b.makeToken("deploy", "operator").Secret)
+	op.want(op.do("GET", "/me", nil), 200, `"role":"operator"`)
+	op.want(op.do("GET", "/tokens", nil), 403, `"role"`)
+	backup := b.makeToken("backup", "admin")
+	hash, _ := auth.Hash("zoe's own password")
+	zoe, err := m.db.AddPerson(t.Context(), store.Person{Name: "zoe", Role: int(Admin)}, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := m.browser()
+	z.want(z.do("POST", "/session", login{Name: "zoe", Password: "zoe's own password"}), 204, "")
+	zoes := z.makeToken("zoe's", "admin")
+	kept := m.program(z.makeToken("zoe's other", "admin").Secret)
+	// An admin token may delete another token; a token whose maker was made a viewer acts as a viewer.
+	admin := m.program(backup.Secret)
+	admin.want(admin.do("DELETE", "/tokens/"+fmt.Sprint(zoes.Token.ID), nil), 204, "")
+	if err := m.db.SetRole(t.Context(), zoe.ID, int(Viewer)); err != nil {
+		t.Fatal(err)
+	}
+	kept.want(kept.do("GET", "/tokens", nil), 403, `"role"`)
+	kept.want(kept.do("GET", "/me", nil), 200, `"role":"viewer"`)
 }

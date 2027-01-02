@@ -228,9 +228,15 @@ func (s *Service) MakeToken(ctx context.Context, by Person, name string, role Ro
 	return tokenPrefix + base64.RawURLEncoding.EncodeToString(raw), t, nil
 }
 
-// Tokens lists tokens after the one numbered after, at most limit of them, up to 200.
-func (s *Service) Tokens(ctx context.Context, after int64, limit int) ([]store.Token, error) {
-	return s.db.Tokens(ctx, after, min(max(limit, 1), 200))
+// Tokens lists tokens after the one numbered after, at most limit of them, up to 200. more tells
+// whether others come after them.
+func (s *Service) Tokens(ctx context.Context, after int64, limit int) (tokens []store.Token, more bool, err error) {
+	limit = min(max(limit, 1), 200)
+	tokens, err = s.db.Tokens(ctx, after, limit+1)
+	if len(tokens) > limit {
+		return tokens[:limit], true, err
+	}
+	return tokens, false, err
 }
 
 // DeleteToken deletes a token. A program that uses it is refused from its next request.

@@ -32,6 +32,7 @@ var (
 	peopleOnly       = Problem{Code: "people_only", Message: "A token can't make another token.", Fix: "Sign in as a person to make one."}
 	badToken         = Problem{Code: "invalid", Message: "A token needs a name of up to 100 characters and a role up to your own.", Fix: "Change it and try again."}
 	noSuchToken      = Problem{Code: "no_such_token", Message: "There is no such token.", Fix: "It may have been deleted already. The list shows those that are left."}
+	badLimit         = Problem{Code: "invalid", Message: "limit is not valid.", Fix: "Send a number from 1 to 200."}
 	badCursor        = Problem{Code: "invalid", Message: "cursor is not valid.", Fix: "Pass back the next value of the previous page."}
 	internalFail     = Problem{Code: "internal", Message: "Something went wrong inside CrowdSec Manager.", Fix: "The server's log says what."}
 )
@@ -180,28 +181,31 @@ func (a *Accounts) ListTokens(ctx context.Context, req v1.ListTokensRequestObjec
 	}
 	var after int64
 	if req.Params.Cursor != nil {
-		n, err := strconv.ParseInt(*req.Params.Cursor, 10, 64)
-		if err != nil || n < 1 {
+		c := *req.Params.Cursor
+		n, err := strconv.ParseInt(c, 10, 64)
+		if err != nil || n < 1 || c[0] == '+' {
 			return nil, Fail(http.StatusBadRequest, badCursor)
 		}
 		after = n
 	}
 	limit := 50
 	if req.Params.Limit != nil {
-		limit = min(max(*req.Params.Limit, 1), 200)
+		limit = *req.Params.Limit
+		if limit < 1 || limit > 200 {
+			return nil, Fail(http.StatusBadRequest, badLimit)
+		}
 	}
-	tokens, err := a.Auth.Tokens(ctx, after, limit+1) // one more tells whether a next page exists
+	tokens, more, err := a.Auth.Tokens(ctx, after, limit)
 	if err != nil {
 		return nil, failBecause(http.StatusInternalServerError, internalFail, err)
 	}
 	answer := v1.ListTokens200JSONResponse{Items: []v1.Token{}}
-	for i, t := range tokens {
-		if i == limit {
-			next := strconv.FormatInt(tokens[i-1].ID, 10)
-			answer.Next = &next
-			break
-		}
+	for _, t := range tokens {
 		answer.Items = append(answer.Items, token(t))
+	}
+	if more {
+		next := strconv.FormatInt(tokens[len(tokens)-1].ID, 10)
+		answer.Next = &next
 	}
 	return answer, nil
 }
@@ -220,11 +224,11 @@ func (a *Accounts) MakeToken(ctx context.Context, req v1.MakeTokenRequestObject)
 	}
 	role, ok := roles[req.Body.Role]
 	if !ok {
-		return nil, Fail(http.StatusBadRequest, badToken)
+		return nil, Fail(http.StatusUnprocessableEntity, badToken)
 	}
 	secret, t, err := a.Auth.MakeToken(ctx, auth.Person{ID: p.ID, Name: p.Name, Role: auth.Role(p.Role)}, req.Body.Name, role)
 	if errors.Is(err, auth.ErrBadToken) {
-		return nil, Fail(http.StatusBadRequest, badToken)
+		return nil, Fail(http.StatusUnprocessableEntity, badToken)
 	}
 	if err != nil {
 		return nil, failBecause(http.StatusInternalServerError, internalFail, err)

@@ -250,9 +250,13 @@ func TestTokens(t *testing.T) {
 	if !ok || p.Role != Viewer || p.Name != "grafana" || p.Token != tok.ID || p.ID != 0 {
 		t.Fatalf("%+v %t", p, ok)
 	}
-	list, err := s.Tokens(t.Context(), 0, 200)
-	if err != nil || len(list) != 1 || list[0].ID != tok.ID {
-		t.Fatalf("%+v %v", list, err)
+	list, more, err := s.Tokens(t.Context(), 0, 200)
+	if err != nil || len(list) != 1 || list[0].ID != tok.ID || more {
+		t.Fatalf("%+v %t %v", list, more, err)
+	}
+	_, _, _ = s.MakeToken(t.Context(), maya, "second", Viewer)
+	if first, more, _ := s.Tokens(t.Context(), 0, 1); len(first) != 1 || !more {
+		t.Fatalf("%+v %t", first, more)
 	}
 	for name, role := range map[string]Role{"": Viewer, "x": 0, "y": 4} {
 		if _, _, err := s.MakeToken(t.Context(), maya, name, role); !errors.Is(err, ErrBadToken) {
