@@ -208,9 +208,11 @@ func changes(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 }
 
-// fromOurPage reports whether a change may go on. A browser says where a request comes from: in
-// Sec-Fetch-Site, which also tells http from https, and otherwise in Origin. A program says neither, and
-// may go on only without the browser's cookie.
+// fromOurPage reports whether a change may go on. Every browser of today says in Sec-Fetch-Site where a
+// request comes from, also telling http from https. An older one sends only Origin, whose scheme can be
+// checked only when the manager ends TLS itself: behind a proxy that does, a plain-http page of the same
+// host would look like ours. So there, and on plain http, such a browser is refused. A program says
+// neither, and may go on only without the browser's cookie.
 func fromOurPage(r *http.Request) bool {
 	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 0 {
 		return len(site) == 1 && site[0] == "same-origin"
@@ -221,27 +223,24 @@ func fromOurPage(r *http.Request) bool {
 		_, err := r.Cookie(sessionCookie)
 		return err != nil
 	case 1:
-		return sameHost(origins[0], r.Host, r.TLS != nil)
+		return r.TLS != nil && sameHost(origins[0], r.Host)
 	}
 	return false
 }
 
-// sameHost reports whether origin is a page at host, the address the request was sent to, with the
-// scheme the request came by. Behind a proxy that ends TLS the scheme can't be known, so an old browser
-// that sends only Origin is refused there; every browser of today sends Sec-Fetch-Site.
-func sameHost(origin, host string, tls bool) bool {
+// sameHost reports whether origin is an https page at host, the address the request was sent to.
+func sameHost(origin, host string) bool {
 	o, err := url.Parse(origin)
-	if err != nil || (o.Scheme != "http" && o.Scheme != "https") || o.Host == "" || o.User != nil ||
+	if err != nil || o.Host == "" || o.User != nil ||
 		o.Opaque != "" || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" {
 		return false // missing, "null", or not an origin at all
 	}
-	if (o.Scheme == "https") != tls {
+	if o.Scheme != "https" {
 		return false // a page of the other scheme is another site, though the host is the same
 	}
 	// The browser leaves out the port its scheme takes by itself; the Host header may name it.
-	port := map[string]string{"http": "80", "https": "443"}[o.Scheme]
-	oh, op := splitHost(o.Host, port)
-	hh, hp := splitHost(host, port)
+	oh, op := splitHost(o.Host, "443")
+	hh, hp := splitHost(host, "443")
 	return oh != "" && strings.EqualFold(oh, hh) && op == hp
 }
 

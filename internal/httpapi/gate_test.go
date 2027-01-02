@@ -126,39 +126,43 @@ func TestForeignOrigin(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		method, path, host, cookie, token, site string
-		plain                                   bool // the request came without TLS
+		tls                                     bool // the manager ends TLS itself; in most installs a proxy does
 		origins                                 []string
 		refused                                 bool
 	}{
-		"cookie from another site":            {cookie: "good", origins: []string{"https://evil.example"}, refused: true},
-		"cookie and no origin":                {cookie: "good", refused: true},
-		"cookie and origin null":              {cookie: "good", origins: []string{"null"}, refused: true},
-		"cookie, same host other port":        {cookie: "good", origins: []string{"https://csm.example:8443"}, refused: true},
-		"cookie, origin with a name in it":    {cookie: "good", origins: []string{"https://evil@csm.example"}, refused: true},
-		"cookie, origin with a query":         {cookie: "good", origins: []string{"https://csm.example?x"}, refused: true},
-		"cookie, two origins":                 {cookie: "good", origins: []string{"https://csm.example", "https://evil.example"}, refused: true},
-		"cookie from this site":               {cookie: "good", origins: []string{"https://csm.example"}},
-		"cookie, this site, any case":         {cookie: "good", origins: []string{"https://CSM.example"}},
-		"cookie, port the scheme takes":       {cookie: "good", host: "csm.example:443", origins: []string{"https://csm.example"}},
-		"cookie, IPv6":                        {cookie: "good", host: "[2001:db8::1]", origins: []string{"https://[2001:db8::1]"}},
-		"cookie, IPv6 with a port":            {cookie: "good", host: "[::1]:8080", plain: true, origins: []string{"http://[::1]:8080"}},
-		"cookie, IPv6, other address":         {cookie: "good", host: "[::1]:8080", plain: true, origins: []string{"http://[::2]:8080"}, refused: true},
-		"old browser, http page, https here":  {cookie: "good", origins: []string{"http://csm.example"}, refused: true},
-		"old browser, https page, http here":  {cookie: "good", plain: true, origins: []string{"https://csm.example"}, refused: true},
-		"old browser, http page, http here":   {cookie: "good", plain: true, origins: []string{"http://csm.example"}},
-		"old browser, empty form, http page":  {cookie: "good", path: "/api/v1/session", origins: []string{"http://csm.example"}, refused: true},
-		"browser: same origin":                {cookie: "good", site: "same-origin", origins: []string{"https://csm.example"}},
-		"browser: http page of the same host": {cookie: "good", site: "same-site", origins: []string{"http://csm.example"}, refused: true},
-		"browser: another site":               {cookie: "good", site: "cross-site", origins: []string{"https://csm.example"}, refused: true},
-		"browser: typed by hand":              {cookie: "good", site: "none", refused: true},
-		"browser, no cookie: another site":    {site: "cross-site", path: "/api/v1/session", refused: true},
-		"cookie, reading":                     {method: "GET", cookie: "good", origins: []string{"https://evil.example"}},
-		"token and no origin":                 {token: "admin"},
-		"token and a foreign origin":          {token: "admin", origins: []string{"https://evil.example"}, refused: true},
-		"signing in from another site":        {path: "/api/v1/session", origins: []string{"https://evil.example"}, refused: true},
-		"signing in from a program":           {path: "/api/v1/session"},
-		"bad cookie from another site":        {cookie: "stolen", origins: []string{"https://evil.example"}, refused: true},
-		"unknown address from another site":   {path: "/api/v1/nothing", cookie: "good", origins: []string{"https://evil.example"}, refused: true},
+		"cookie from another site":               {cookie: "good", origins: []string{"https://evil.example"}, refused: true},
+		"cookie and no origin":                   {cookie: "good", refused: true},
+		"cookie and origin null":                 {cookie: "good", origins: []string{"null"}, refused: true},
+		"cookie, same host other port":           {cookie: "good", tls: true, origins: []string{"https://csm.example:8443"}, refused: true},
+		"cookie, origin with a name in it":       {cookie: "good", tls: true, origins: []string{"https://evil@csm.example"}, refused: true},
+		"cookie, origin with a query":            {cookie: "good", tls: true, origins: []string{"https://csm.example?x"}, refused: true},
+		"cookie, two origins":                    {cookie: "good", tls: true, origins: []string{"https://csm.example", "https://evil.example"}, refused: true},
+		"old browser, our own TLS":               {cookie: "good", tls: true, origins: []string{"https://csm.example"}},
+		"old browser, our own TLS, any case":     {cookie: "good", tls: true, origins: []string{"https://CSM.example"}},
+		"old browser, our own TLS, port named":   {cookie: "good", tls: true, host: "csm.example:443", origins: []string{"https://csm.example"}},
+		"old browser, our own TLS, IPv6":         {cookie: "good", tls: true, host: "[2001:db8::1]", origins: []string{"https://[2001:db8::1]"}},
+		"old browser, our own TLS, IPv6 port":    {cookie: "good", tls: true, host: "[::1]:8443", origins: []string{"https://[::1]:8443"}},
+		"old browser, our own TLS, other IPv6":   {cookie: "good", tls: true, host: "[::1]:8443", origins: []string{"https://[::2]:8443"}, refused: true},
+		"old browser, our own TLS, http page":    {cookie: "good", tls: true, origins: []string{"http://csm.example"}, refused: true},
+		"old browser behind a proxy, https page": {cookie: "good", origins: []string{"https://csm.example"}, refused: true},
+		"old browser behind a proxy, http page":  {cookie: "good", origins: []string{"http://csm.example"}, refused: true},
+		"old browser behind a proxy, port 80":    {cookie: "good", host: "csm.example:80", origins: []string{"http://csm.example"}, refused: true},
+		"old browser, plain http, empty signout": {method: "DELETE", path: "/api/v1/session", cookie: "good", origins: []string{"http://csm.example"}, refused: true},
+		"old browser, signing in":                {path: "/api/v1/session", origins: []string{"http://csm.example"}, refused: true},
+		"browser: same origin":                   {cookie: "good", site: "same-origin", origins: []string{"https://csm.example"}},
+		"browser: same origin, plain http":       {cookie: "good", site: "same-origin", origins: []string{"http://csm.example"}},
+		"browser: IPv6, same origin":             {cookie: "good", site: "same-origin", host: "[::1]:8080", origins: []string{"http://[::1]:8080"}},
+		"browser: http page of the same host":    {cookie: "good", site: "same-site", origins: []string{"http://csm.example"}, refused: true},
+		"browser: another site":                  {cookie: "good", site: "cross-site", origins: []string{"https://csm.example"}, refused: true},
+		"browser: typed by hand":                 {cookie: "good", site: "none", refused: true},
+		"browser, no cookie: another site":       {site: "cross-site", path: "/api/v1/session", refused: true},
+		"cookie, reading":                        {method: "GET", cookie: "good", origins: []string{"https://evil.example"}},
+		"token and no origin":                    {token: "admin"},
+		"token and a foreign origin":             {token: "admin", origins: []string{"https://evil.example"}, refused: true},
+		"signing in from another site":           {path: "/api/v1/session", origins: []string{"https://evil.example"}, refused: true},
+		"signing in from a program":              {path: "/api/v1/session"},
+		"bad cookie from another site":           {cookie: "stolen", origins: []string{"https://evil.example"}, refused: true},
+		"unknown address from another site":      {path: "/api/v1/nothing", cookie: "good", origins: []string{"https://evil.example"}, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			method, path, host := tc.method, tc.path, tc.host
@@ -174,9 +178,9 @@ func TestForeignOrigin(t *testing.T) {
 			if host == "" {
 				host = "csm.example"
 			}
-			scheme := "https://"
-			if tc.plain {
-				scheme = "http://"
+			scheme := "http://"
+			if tc.tls {
+				scheme = "https://"
 			}
 			r := httptest.NewRequestWithContext(t.Context(), method, scheme+host+path,
 				strings.NewReader(`{"value":"203.0.113.48","duration":"4h","sites":["harbor"],"name":"maya","password":"x"}`))

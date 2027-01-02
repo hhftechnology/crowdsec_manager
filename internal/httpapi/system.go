@@ -12,9 +12,10 @@ import (
 )
 
 // offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
-// can only list with cscli asks 5 minutes after the last answer ended, and notes the contact when the next
-// one ends, which may take 10 minutes: so a minute to spare.
-const offlineAfter = 16 * time.Minute
+// can only list with cscli asks 5 minutes after the last answer ended. First it may try the stream, which
+// can take 10 minutes to fail, and then the list, which may take 10 minutes too. It notes the contact when
+// the list ends: so a minute to spare.
+const offlineAfter = 26 * time.Minute
 
 // Build says which build this is.
 type Build struct {
