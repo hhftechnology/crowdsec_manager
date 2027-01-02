@@ -198,7 +198,15 @@ func TestResetAdminKeepsOthers(t *testing.T) {
 	_ = db.AddSession(t.Context(), sum("maya's"), admin.ID, "old", startTime())
 	_ = db.AddSession(t.Context(), sum("ben's"), ben.ID, "bens", startTime())
 
+	_ = db.AddDevice(t.Context(), sum("maya's browser"), admin.ID, startTime())
+	_ = db.AddDevice(t.Context(), sum("ben's browser"), ben.ID, startTime())
 	got, err := db.ResetAdmin(t.Context(), "", sum("code"), startTime().Add(time.Hour))
+	if _, err := db.DeviceOf(t.Context(), sum("maya's browser"), startTime()); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("the reset admin's browser still counts: %v", err)
+	}
+	if _, err := db.DeviceOf(t.Context(), sum("ben's browser"), startTime()); err != nil {
+		t.Fatalf("ben's browser went with the reset: %v", err)
+	}
 	if err != nil || got.ID != admin.ID {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -309,6 +317,12 @@ func TestDevices(t *testing.T) {
 	}
 	if who, err := db.DeviceOf(t.Context(), sum("device24"), startTime()); err != nil || who != maya.ID {
 		t.Fatalf("%d %v", who, err)
+	}
+	if err := db.DeleteDevice(t.Context(), sum("device24")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DeviceOf(t.Context(), sum("device24"), startTime()); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("a deleted device: %v", err)
 	}
 	if _, err := db.DeviceOf(t.Context(), sum("device24"), startTime().Add(time.Hour)); !errors.Is(err, ErrNoDevice) {
 		t.Fatalf("a device older than allowed: %v", err)

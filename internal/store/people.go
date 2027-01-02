@@ -204,7 +204,7 @@ func (db *DB) ResetAdmin(ctx context.Context, name string, code []byte, ends tim
 				return err
 			}
 		}
-		for _, step := range []string{"UPDATE person SET password = NULL WHERE id = ?", "DELETE FROM token WHERE by_person = ?"} {
+		for _, step := range []string{"UPDATE person SET password = NULL WHERE id = ?", "DELETE FROM token WHERE by_person = ?", "DELETE FROM device WHERE person = ?"} {
 			if _, err := tx.ExecContext(ctx, step, p.ID); err != nil {
 				return err
 			}
@@ -287,6 +287,14 @@ func (db *DB) AddDevice(ctx context.Context, hash []byte, person int64, at time.
 			person, mostDevices)
 		return err
 	})
+}
+
+// DeleteDevice forgets a browser. One that is already gone is no error.
+func (db *DB) DeleteDevice(ctx context.Context, hash []byte) error {
+	if _, err := db.write.ExecContext(ctx, "DELETE FROM device WHERE hash = ?", hash); err != nil {
+		return fmt.Errorf("forget a browser in %s: %w", db.path, err)
+	}
+	return nil
 }
 
 // DeviceOf returns the person whose browser has this cookie, if it was noted since since.

@@ -130,10 +130,7 @@ func (s *Service) SignInWith(ctx context.Context, visitor netip.Addr, device, na
 	outcome = tryOK
 	signedIn := person(p)
 	signedIn.checked = hashed
-	if deviceKey == "" {
-		device = ""
-	}
-	return s.finish(ctx, signedIn, device, now)
+	return s.finish(ctx, signedIn, deviceKey, now)
 }
 
 // refuseAtOnce answers a try whose name or password no one types. It is refused before the slow-down
@@ -148,8 +145,10 @@ func (s *Service) refuseAtOnce(ctx context.Context, now time.Time, visitor netip
 	return ErrSignInFailed
 }
 
-// finish starts the session of someone who signed in, and notes the browser when device is "".
-func (s *Service) finish(ctx context.Context, p Person, device string, now time.Time) (SignedIn, error) {
+// finish starts the session of someone who signed in, and gives the browser a new device cookie, so a
+// browser stays known for a year after its last sign-in. The old cookie, when it was known as
+// oldDevice, counts no more.
+func (s *Service) finish(ctx context.Context, p Person, oldDevice string, now time.Time) (SignedIn, error) {
 	if err := s.db.DeleteOldSessions(ctx, now.Add(-idle), now.Add(-lifetime)); err != nil {
 		s.log.WarnContext(ctx, "Ended sessions could not be deleted", "err", err)
 	}
@@ -157,14 +156,17 @@ func (s *Service) finish(ctx context.Context, p Person, device string, now time.
 	if err != nil {
 		return SignedIn{}, err
 	}
-	if device == "" {
-		device = s.newDevice(ctx, p.ID, now)
+	device := s.newDevice(ctx, p.ID, now)
+	if old, err := hex.DecodeString(oldDevice); err == nil && len(old) > 0 && device != "" {
+		if err := s.db.DeleteDevice(ctx, old); err != nil {
+			s.log.WarnContext(ctx, "A replaced browser cookie could not be forgotten", "err", err)
+		}
 	}
 	return SignedIn{Session: session, Device: device}, nil
 }
 
 // knownDevice returns the slow-down's key for device when it is a browser on which person signed in
-// within a year, and else "". It looks the cookie up whether or not the person exists, so the time it
+// within a year: the hex of its SHA-256. Otherwise it is "". It looks the cookie up whether or not the person exists, so the time it
 // takes tells nothing about the name.
 func (s *Service) knownDevice(ctx context.Context, device string, person int64, now time.Time) string {
 	raw, ok := decode(device)

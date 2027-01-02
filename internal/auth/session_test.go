@@ -559,14 +559,29 @@ func TestAKnownBrowserGetsInWhileOthersLockTheName(t *testing.T) {
 		t.Fatal("a browser without the cookie got past the name's wait")
 	}
 	again, err := s.SignInWith(t.Context(), visitor(), first.Device, "maya", goodPassword)
-	if err != nil || again.Device != first.Device {
-		t.Fatalf("maya's own browser is kept out: %+v %v", again, err)
+	if err != nil || again.Device == "" || again.Device == first.Device {
+		t.Fatalf("maya's own browser is kept out, or kept its old cookie: %+v %v", again, err)
 	}
+	// Each sign-in gives a new cookie, for a year from then, and the old one counts no more.
+	if _, err := s.SignInWith(t.Context(), visitor(), first.Device, "maya", goodPassword); err == nil {
+		t.Fatal("a cookie that was replaced still got past the name's wait")
+	}
+	first = again
 	// The cookie of another person, or one made up, helps nobody.
 	for _, device := range []string{bens.Device, strings.Repeat("A", 43), "nonsense"} {
 		if _, err := s.SignInWith(t.Context(), visitor(), device, "maya", goodPassword); err == nil {
 			t.Fatalf("the cookie %q got past the name's wait", device)
 		}
+	}
+	// A browser that carried someone else's cookie is noted as maya's own once she signs in.
+	fresh := newService(t, db)
+	mine, err := fresh.SignInWith(t.Context(), netAddr(50), bens.Device, "maya", goodPassword)
+	if err != nil || mine.Device == "" || mine.Device == bens.Device {
+		t.Fatalf("%+v %v", mine, err)
+	}
+	raw, _ := decode(mine.Device)
+	if who, err := db.DeviceOf(t.Context(), hashOf(raw), time.Now().Add(-time.Hour)); err != nil || who != 1 {
+		t.Fatalf("the new cookie is noted for %d: %v", who, err)
 	}
 	// A known browser that guesses waits by itself.
 	for range 5 {
