@@ -35,8 +35,8 @@ test('Ctrl B is ignored while typing in a field', () => {
     const field = document.body.appendChild(document.createElement(tag))
     let e!: KeyboardEvent
     act(() => { e = ctrlB(field) })
-    expect(result.current.closed, tag).toBe(false)
-    expect(e.defaultPrevented, tag).toBe(false)
+    expect(result.current.closed).toBe(false)
+    expect(e.defaultPrevented).toBe(false)
     field.remove()
   }
   const editable = document.body.appendChild(document.createElement('div'))
@@ -44,4 +44,11 @@ test('Ctrl B is ignored while typing in a field', () => {
   act(() => { ctrlB(editable) })
   expect(result.current.closed).toBe(false)
   editable.remove()
+})
+
+test('one Ctrl B is one change, however many parts use the menu', () => {
+  const a = renderHook(() => useMenu())
+  renderHook(() => useMenu())
+  act(() => { ctrlB() })
+  expect(a.result.current.closed).toBe(true)
 })
