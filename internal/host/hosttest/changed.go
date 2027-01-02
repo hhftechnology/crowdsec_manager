@@ -75,6 +75,40 @@ func goneMeanwhile(t *testing.T, k kit) {
 	}
 }
 
+// Something else took the name. Who passes what they saw hears of a change, whatever it is now.
+func noFileAnyMore(t *testing.T, k kit) {
+	for name, argv := range map[string][]string{
+		"a folder":                  {"mkdir"},
+		"a pipe":                    {"mkfifo"},
+		"a link to nothing":         {"ln", "-s", "absent"},
+		"a link to a folder":        {"ln", "-s", "."},
+		"a link to no folder":       {"ln", "-s", "absent/file"},
+		"a link to a link":          {"ln", "-s", "link"},
+		"a link to an absolute one": {"ln", "-s", k.dir + "/absent"},
+	} {
+		dir := k.folder(t, name)
+		file := path.Join(dir, "file")
+		k.must(t, "ln", "-s", "absent", dir+"/link")
+		k.must(t, append(argv, file)...)
+		for what, seen := range map[string]*host.Sum{"text": sumOf("x"), "no text": sumOf(""), "no file": unseen()} {
+			err := k.host.WriteFile(t.Context(), k.target, file, []byte("ours"), 0o600, seen)
+			if !errors.Is(err, host.ErrChanged) {
+				t.Errorf("%s, seen %s: err = %v, want ErrChanged", name, what, err)
+			}
+		}
+		if got := k.must(t, "ls", "-A", dir); got != "file\nlink\n" {
+			t.Errorf("%s: the folder holds %q", name, got)
+		}
+	}
+	// A folder on the way may be a link; the new file itself does not exist.
+	dir := k.folder(t, "real")
+	k.must(t, "ln", "-s", dir, k.dir+"/way")
+	if err := k.host.WriteFile(t.Context(), k.target, k.dir+"/way/file", []byte("x"), 0o600, unseen()); err != nil {
+		t.Errorf("through a linked folder: %v", err)
+	}
+	k.holds(t, dir+"/file", "x", "600")
+}
+
 // Of several who found no file, one may make it. The others must hear that they came late.
 func onlyOneMakesIt(t *testing.T, k kit) {
 	file := path.Join(k.folder(t, "one"), "file")

@@ -18,10 +18,12 @@ func TestRealChangedLate(t *testing.T) {
 		seen       *host.Sum
 		want       string // content of the folder and the file afterwards
 	}{
-		"other text": {"printf old > /srv/f", "printf theirs > /srv/f", sumOf("old"), "f\ntheirs"},
-		"gone":       {"printf old > /srv/f", "rm -f /srv/f", sumOf("old"), ""},
-		"appears":    {"true", "printf theirs > /srv/f", new(host.Sum), "f\ntheirs"},
-		"a link":     {"true", "ln -sf /etc/nowhere /srv/f", new(host.Sum), "f"},
+		"other text":             {"printf old > /srv/f", "printf theirs > /srv/f", sumOf("old"), "f\ntheirs"},
+		"gone":                   {"printf old > /srv/f", "rm -f /srv/f", sumOf("old"), ""},
+		"appears":                {"true", "printf theirs > /srv/f", new(host.Sum), "f\ntheirs"},
+		"a link":                 {"true", "ln -sf /etc/nowhere /srv/f", new(host.Sum), "f"},
+		"no text, then a link":   {": > /srv/f", "ln -sf /etc/nowhere /srv/f", sumOf(""), "f"},
+		"no text, then a folder": {": > /srv/f", "rm -f /srv/f; mkdir -p /srv/f", sumOf(""), "f"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			box := start(t, "alpine", "sleep", "300")
