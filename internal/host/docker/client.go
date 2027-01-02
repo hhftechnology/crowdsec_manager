@@ -36,6 +36,8 @@ type Client struct {
 	http          *http.Client
 	dialer        net.Dialer
 	network, addr string
+	limited       bool // files only inside folders
+	folders       []string
 }
 
 // New checks the address and connects later, with each call.
@@ -75,20 +77,10 @@ func onlyPrivate(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("check Docker address: %w", err)
 	}
-	if ip := ap.Addr().Unmap().WithZone(""); !private(ip) {
+	if ip := ap.Addr().Unmap(); !host.Private(ip) {
 		return fmt.Errorf("%s is not a private address, Docker is only used on those: %w", ip, host.ErrNotAllowed)
 	}
 	return nil
-}
-
-func private(ip netip.Addr) bool {
-	switch ip.String() {
-	case "100.100.100.200", "fd00:ec2::254", "fd20:ce::254":
-		return false // here clouds give their machines keys; the fourth, 169.254.169.254, is link-local
-	}
-	// 100.64.0.0/10 is what providers and Tailscale use inside their networks. It is not public.
-	shared := netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64}), 10)
-	return ip.IsLoopback() || ip.IsPrivate() || shared.Contains(ip)
 }
 
 func (c *Client) dial(ctx context.Context, _, _ string) (net.Conn, error) {

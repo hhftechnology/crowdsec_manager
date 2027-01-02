@@ -35,10 +35,43 @@ func (p place) allowed(owner int) error {
 	return nil
 }
 
-// follow goes down a path step by step, as the system does, and notes who owns each link. Docker
-// could follow links by itself, but does not say through whose. When only the last name is missing,
-// the error wraps host.ErrNotFound and the place is where a new file belongs.
+// Within returns the same engine, but only files inside folders can be read and written there, also through
+// links. Everything else stays as it is. A folder must be named by its real path: one that is a link, or
+// behind one, is refused. Without folders no file can be touched. Who can change a folder in the container
+// can still swap it while we write, see WriteFile.
+func (c *Client) Within(folders ...string) host.Host {
+	few := *c
+	few.limited, few.folders = true, nil
+	for _, f := range folders {
+		few.folders = append(few.folders, path.Clean(f))
+	}
+	return &few
+}
+
+// inside reports whether p is below one of the folders. On the way to a file, the folders above ours count too.
+func (c *Client) inside(p string, onTheWay bool) bool {
+	return !c.limited || slices.ContainsFunc(c.folders, func(f string) bool {
+		return strings.HasPrefix(p, f+"/") || onTheWay && (p == f || strings.HasPrefix(f, p+"/"))
+	})
+}
+
+func outside(p string) error {
+	return fmt.Errorf("%s is outside the allowed folders: %w", p, host.ErrNotAllowed)
+}
+
+// follow finds out where a path leads. When only the last name is missing, the error wraps
+// host.ErrNotFound and the place is where a new file belongs.
 func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
+	to, err := c.walk(ctx, b, p)
+	if to.path != "" && !c.inside(to.path, false) {
+		return place{}, outside(to.path)
+	}
+	return to, err
+}
+
+// walk goes down a path step by step, as the system does, and notes who owns each link. Docker
+// could follow links by itself, but does not say through whose.
+func (c *Client) walk(ctx context.Context, b found, p string) (place, error) {
 	if !path.IsAbs(p) {
 		return place{}, fmt.Errorf("path %q does not start with /", p)
 	}
@@ -92,6 +125,9 @@ func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
 
 // isLink asks Docker what stands at a path. What is on a tmpfs Docker does not see.
 func (c *Client) isLink(ctx context.Context, b found, p string) (bool, error) {
+	if !c.inside(p, true) {
+		return false, outside(p) // before we ask, or the answer would tell whether it exists
+	}
 	res, err := c.send(ctx, request{method: http.MethodHead, path: b.call("/archive"), query: url.Values{"path": {p}}})
 	if err != nil {
 		return false, err
