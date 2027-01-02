@@ -1,0 +1,91 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"runtime/debug"
+	"time"
+
+	"github.com/hhftechnology/crowdsec-manager/internal/banwatch"
+	v1 "github.com/hhftechnology/crowdsec-manager/internal/httpapi/v1"
+	"github.com/hhftechnology/crowdsec-manager/internal/store"
+)
+
+// offlineAfter is how long a site may go without an answer before it counts as offline. A worker that
+// can only list with cscli asks every 5 minutes, so two lost answers and a minute to spare.
+const offlineAfter = 11 * time.Minute
+
+// Build says which build this is.
+type Build struct {
+	Version, Commit string
+	BuiltAt         time.Time // when the code was committed; zero if the build does not say
+}
+
+// ReadBuild takes the version from override, set by the release build, or else from info. info may be nil.
+func ReadBuild(override string, info *debug.BuildInfo) Build {
+	b := Build{Version: override, Commit: "unknown"}
+	if info != nil {
+		if b.Version == "" {
+			b.Version = info.Main.Version
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				b.Commit = s.Value
+			case "vcs.time":
+				b.BuiltAt, _ = time.Parse(time.RFC3339, s.Value) // a time it can't read stays unknown
+			}
+		}
+	}
+	if b.Version == "" {
+		b.Version = "(devel)"
+	}
+	return b
+}
+
+// System answers what is about the manager itself and about all sites.
+type System struct {
+	Build Build
+	Sites interface {
+		Sites(ctx context.Context) ([]store.Site, error)
+	}
+	// State is what the ban worker of a site last told. false when it has told nothing yet.
+	State func(slug string) (banwatch.State, bool)
+	Now   func() time.Time
+}
+
+// GetVersion says which build this is.
+func (s *System) GetVersion(context.Context, v1.GetVersionRequestObject) (v1.GetVersionResponseObject, error) {
+	return v1.GetVersion200JSONResponse{Version: s.Build.Version, Commit: s.Build.Commit, BuiltAt: s.Build.BuiltAt}, nil
+}
+
+// GetCapabilities lists every site with what it can do. A site that is offline is listed like the others.
+func (s *System) GetCapabilities(ctx context.Context, _ v1.GetCapabilitiesRequestObject) (v1.GetCapabilitiesResponseObject, error) {
+	sites, err := s.Sites.Sites(ctx)
+	if err != nil {
+		return nil, failBecause(http.StatusInternalServerError, Problem{
+			Code: "database_failed", Message: "CrowdSec Manager could not read its own database.", Fix: "Its log says why.",
+		}, err)
+	}
+	out := v1.GetCapabilities200JSONResponse{Sites: make([]v1.SiteCapabilities, 0, len(sites))}
+	for _, site := range sites {
+		out.Sites = append(out.Sites, v1.SiteCapabilities{
+			Id:        site.Slug,
+			Name:      site.Name,
+			Online:    s.online(site),
+			Setup:     v1.SiteCapabilitiesSetup(site.Setup),
+			ReachedBy: v1.SiteCapabilitiesReachedBy(site.Reach),
+			Proxies:   []v1.ProxyCapabilities{}, // none is known before the proxies are built
+		})
+	}
+	return out, nil
+}
+
+// online: the site answered lately, and its CrowdSec still takes our key.
+func (s *System) online(site store.Site) bool {
+	state, known := s.State(site.Slug)
+	if !known || state == banwatch.StateStopped || site.Seen.IsZero() {
+		return false
+	}
+	return s.Now().Sub(site.Seen) <= offlineAfter
+}
