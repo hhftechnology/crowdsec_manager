@@ -32,3 +32,17 @@ test('calls go out again after signing in', async () => {
   await api.GET('/system/version')
   expect(fetch).toHaveBeenCalledOnce()
 })
+
+test('signed out, the calls that sign in or set up still go out, and their 401 ends no session', async () => {
+  session.signedIn({ name: 'Maya', role: 'admin' })
+  answer(401)
+  await api.GET('/system/version')
+  const fetch = answer(401)
+  await api.POST('/session', { body: { name: 'Maya', password: 'wrong password' } })
+  await api.GET('/setup')
+  await api.POST('/setup', { body: { code: 'A', name: 'Maya', password: 'correct horse battery' } })
+  expect(fetch).toHaveBeenCalledTimes(3)
+  session.reset()
+  await api.POST('/session', { body: { name: 'Maya', password: 'wrong password' } })
+  expect(session.get().state).toBe('unknown')
+})
