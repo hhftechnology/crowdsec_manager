@@ -27,17 +27,19 @@ func TestDescribeVersion(t *testing.T) {
 		Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abc123"}},
 	}
 	tests := []struct {
-		name, override string
+		name, override, commit string
 		info           *debug.BuildInfo
 		want           string
 	}{
-		{"from the build", "", built, "crowdsec-manager v3.0.1 (commit abc123)"},
-		{"set by the release", "3.1.0", built, "crowdsec-manager 3.1.0 (commit abc123)"},
-		{"nothing known", "", nil, "crowdsec-manager (devel) (commit unknown)"},
+		{"from the build", "", "", built, "crowdsec-manager v3.0.1 (commit abc123)"},
+		{"set by the release", "3.1.0", "", built, "crowdsec-manager 3.1.0 (commit abc123)"},
+		{"built without git, as in the image", "3.1.0", "def456", nil, "crowdsec-manager 3.1.0 (commit def456)"},
+		{"the build's commit wins over git's", "", "def456", built, "crowdsec-manager v3.0.1 (commit def456)"},
+		{"nothing known", "", "", nil, "crowdsec-manager (devel) (commit unknown)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := describeVersion(tt.override, tt.info); got != tt.want {
+			if got := describeVersion(tt.override, tt.commit, tt.info); got != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
@@ -55,7 +57,7 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestWrongUse(t *testing.T) {
-	for _, args := range [][]string{nil, {"serve", "now"}, {"version", "-v"}} {
+	for _, args := range [][]string{nil, {"serve", "now"}, {"version", "-v"}, {"health", "now"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), args, nil, &stdout, &stderr); code != 2 {
 			t.Errorf("%q: code = %d", args, code)
