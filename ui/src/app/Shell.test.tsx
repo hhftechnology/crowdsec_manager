@@ -88,3 +88,16 @@ test('the person is named at the foot of the menu, and Sign out ends the session
   await act(() => user.click(within(main()).getByRole('button', { name: 'Sign out' })))
   await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/session')).toBe(true))
 })
+
+test('on phones a bar at the bottom holds the pages that exist, and More opens the menu', async () => {
+  const user = userEvent.setup()
+  renderAt(<Shell />)
+  const quick = screen.getByRole('navigation', { name: 'Quick' })
+  expect(within(quick).getAllByRole('link').map((a) => a.textContent)).toEqual(['Home'])
+  expect(within(quick).getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBe('page')
+  const more = within(quick).getByRole('button', { name: 'More' })
+  await user.click(more)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Menu' })).toBeNull())
+  await waitFor(() => expect(document.activeElement).toBe(more))
+})
