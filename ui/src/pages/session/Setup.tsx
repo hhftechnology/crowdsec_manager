@@ -10,7 +10,7 @@ import { Input } from '@/components/Input'
 import { Heading } from '@/components/Text'
 import { session } from '@/lib/session'
 import { Frame } from '@/parts/Frame'
-import { noAnswer } from './answers'
+import { noAnswer, waitFor } from './answers'
 
 const steps = ['Sign in', 'Find', 'Confirm', 'Test', 'Logs', 'Protect', 'Done']
 const shortest = 12
@@ -34,7 +34,7 @@ function Steps({ at }: { at: number }) {
 /**
  * First-run setup, step 1: the first admin, made with the code that only the server's log shows. After
  * reset-admin the same page gives that admin a new password, with the code the command printed. It
- * never shows who the admin is, because anyone can open it: the name is typed, and becomes theirs.
+ * never shows who the admin is, because anyone can open it, and asks for no name: the admin keeps theirs.
  */
 export function Setup({ reset = false }: { reset?: boolean }) {
   const [, go] = useLocation()
@@ -43,22 +43,24 @@ export function Setup({ reset = false }: { reset?: boolean }) {
   const [password, setPassword] = useState('')
   const [tried, setTried] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<'' | 'code' | 'done' | 'no answer'>('')
+  const [problem, setProblem] = useState('')
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setTried(true)
-    if (!code.trim() || !name.trim() || password.length < shortest) return
+    if (!code.trim() || (!reset && !name.trim()) || password.length < shortest) return
     setBusy(true)
     setProblem('')
     try {
-      const { data, response } = await api.POST('/setup', { body: { code: code.trim(), name: name.trim(), password } })
+      // After reset-admin the admin keeps their name, so none is sent.
+      const { data, response } = await api.POST('/setup', { body: reset ? { code: code.trim(), password } : { code: code.trim(), name: name.trim(), password } })
       if (data) {
         session.signedIn(data)
         go('/all/home')
         return
       }
-      setProblem(response.status === 403 ? 'code' : response.status === 409 ? 'done' : 'no answer')
+      if (response.status === 429) setProblem(`Too many tries. ${waitFor(Number(response.headers.get('Retry-After')))}`)
+      else setProblem(response.status === 403 ? 'code' : response.status === 409 ? 'done' : 'no answer')
     } catch {
       setProblem('no answer')
     } finally {
@@ -73,22 +75,23 @@ export function Setup({ reset = false }: { reset?: boolean }) {
         <Heading level={1} size="2xl">{reset ? 'Set a new admin password' : 'Welcome'}</Heading>
         <p>{reset ? 'Use the code that reset-admin printed on the server. It works for an hour.' : "Create the first admin account. The setup code is in this container's log."}</p>
         {problem === 'code' ? <Banner type="danger" title={reset ? 'This is not the code that reset-admin printed, or its hour is over. Run it again for a new one.' : 'This is not the code in the log. A restart makes a new one, so look at the newest lines.'} /> : null}
-        {problem === 'done' ? <Banner type="info" title="An admin exists already." action={<Button appearance="secondary" size="small" render={<RouterLink href="/sign-in" />}>Sign in</Button>} /> : null}
+        {problem === 'done' ? <Banner type="info" title="An admin exists already." action={<Button className="hit" appearance="secondary" size="small" render={<RouterLink href="/sign-in" />}>Sign in</Button>} /> : null}
         {problem === 'no answer' ? <Banner type="danger" title={noAnswer} /> : null}
+        {problem.startsWith('Too many') ? <Banner type="danger" title={problem} /> : null}
         <div className="flex min-w-0 flex-col gap-3">
           <Field label="Setup code" error={tried && !code.trim() ? 'Enter the code from the log.' : undefined}>
             <Input name="code" className="font-mono" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autoComplete="off" spellCheck={false} value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
-          <Field label={reset ? 'Admin name' : 'Your name'} error={tried && !name.trim() ? 'Enter your name.' : undefined}>
+          {reset ? null : <Field label="Your name" error={tried && !name.trim() ? 'Enter your name.' : undefined}>
             <Input name="name" autoComplete="username" value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
+          </Field>}
           <Field label={reset ? 'New password' : 'Password'} description={tried && password.length < shortest ? undefined : 'At least 12 characters'} error={tried && password.length < shortest ? 'Use at least 12 characters.' : undefined}>
             <Input name="password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
         </div>
         <div className="flex items-center gap-2 pt-4">
           <span className="flex-1" />
-          <Button type="submit" appearance="primary" disabled={busy}>{reset ? 'Set password' : 'Create account'}</Button>
+          <Button className="hit" type="submit" appearance="primary" disabled={busy}>{reset ? 'Set password' : 'Create account'}</Button>
         </div>
       </form>
     </Frame>

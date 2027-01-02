@@ -72,19 +72,19 @@ test('when the manager does not answer, what was typed stays', async () => {
   expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Setup code' }).value).toBe('ABCDE-FGHIJ-KLMNO-PQRST')
 })
 
-test('after reset-admin it asks for the printed code, the admin name and a new password', async () => {
+test('after reset-admin it asks only for the printed code and a new password: the admin keeps their name', async () => {
   const calls = serve({ 'POST /setup': { status: 201, body: { name: 'Maya', role: 'admin' } } })
   renderAt(<Setup reset />, { path: '/', person: null })
   expect(screen.getByRole('heading', { level: 1, name: 'Set a new admin password' })).toBeTruthy()
   expect(screen.getByText('Use the code that reset-admin printed on the server. It works for an hour.')).toBeTruthy()
   expect(screen.queryByText('Create the first admin account. The setup code is in this container\'s log.')).toBeNull()
+  expect(screen.queryByRole('textbox', { name: /name/i })).toBeNull()
   const user = userEvent.setup()
   await user.type(screen.getByRole('textbox', { name: 'Setup code' }), 'ABCDE-FGHIJ-KLMNO-PQRST')
-  await user.type(screen.getByRole('textbox', { name: 'Admin name' }), 'Maya')
   await user.type(screen.getByLabelText('New password'), 'correct horse battery')
   await user.click(screen.getByRole('button', { name: 'Set password' }))
   await waitFor(() => expect(calls).toHaveLength(1))
-  expect(calls[0]?.body).toEqual({ code: 'ABCDE-FGHIJ-KLMNO-PQRST', name: 'Maya', password: 'correct horse battery' })
+  expect(calls[0]?.body).toEqual({ code: 'ABCDE-FGHIJ-KLMNO-PQRST', password: 'correct horse battery' })
 })
 
 test('after reset-admin a wrong code says where the printed one is', async () => {
@@ -92,8 +92,14 @@ test('after reset-admin a wrong code says where the printed one is', async () =>
   renderAt(<Setup reset />, { path: '/', person: null })
   const user = userEvent.setup()
   await user.type(screen.getByRole('textbox', { name: 'Setup code' }), 'ABCDE-FGHIJ-KLMNO-PQRST')
-  await user.type(screen.getByRole('textbox', { name: 'Admin name' }), 'Maya')
   await user.type(screen.getByLabelText('New password'), 'correct horse battery')
   await user.click(screen.getByRole('button', { name: 'Set password' }))
   expect(await screen.findByText('This is not the code that reset-admin printed, or its hour is over. Run it again for a new one.')).toBeTruthy()
+})
+
+test('after too many wrong codes it says when to try again', async () => {
+  serve({ 'POST /setup': { status: 429, headers: { 'Retry-After': '30' }, body: { code: 'too_many', message: 'wait' } } })
+  renderAt(<Setup />, { path: '/', person: null })
+  await fill('ABCDE-FGHIJ-KLMNO-PQRST', 'Maya', 'correct horse battery')
+  expect(await screen.findByText('Too many tries. Try again in 1 minute.')).toBeTruthy()
 })

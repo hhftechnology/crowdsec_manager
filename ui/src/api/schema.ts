@@ -391,7 +391,8 @@ export interface operations {
                 "application/json": {
                     /** @description The setup code that the server wrote to its log. */
                     code: string;
-                    name: string;
+                    /** @description Needed to make the first admin. After reset-admin the admin keeps their name, and this is ignored. */
+                    name?: string;
                     /** @description 12 characters or more. No other rule. */
                     password: string;
                 };

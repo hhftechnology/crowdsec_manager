@@ -406,7 +406,9 @@ type SignInJSONBody struct {
 type SetUpJSONBody struct {
 	// Code The setup code that the server wrote to its log.
 	Code string `json:"code"`
-	Name string `json:"name"`
+
+	// Name Needed to make the first admin. After reset-admin the admin keeps their name, and this is ignored.
+	Name *string `json:"name,omitempty"`
 
 	// Password 12 characters or more. No other rule.
 	Password *string `json:"password,omitempty"`

@@ -54,10 +54,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [code, name, password]
+              required: [code, password]
               properties:
                 code: { type: string, description: The setup code that the server wrote to its log. }
-                name: { type: string, minLength: 1 }
+                name: { type: string, maxLength: 100, description: 'Needed to make the first admin. After reset-admin the admin keeps their name, and this is ignored.' }
                 password: { type: string, minLength: 12, writeOnly: true, description: 12 characters or more. No other rule. }
       responses:
         '201':
