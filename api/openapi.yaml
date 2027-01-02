@@ -1,0 +1,310 @@
+openapi: 3.1.0
+info:
+  title: CrowdSec Manager API
+  version: 3.0.0
+  description: >
+    Every screen, the phone app and scripts use this API and nothing else. Each operation names the lowest
+    role that may use it in x-role: viewer, operator or admin, or none for the few that answer before sign-in.
+    Every error has the shape Problem. An operation that is described but not built yet answers 501 not_built.
+servers: [{ url: /api/v1 }]
+security: [{ session: [] }, { token: [] }]
+paths:
+  /system/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: What every site and proxy can do. Clients draw their UI from this.
+      x-role: viewer
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Capabilities' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /system/version:
+    get:
+      operationId: getVersion
+      summary: This build, and a newer one if the daily check found it. Shown in the menu.
+      x-role: viewer
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Version' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /setup:
+    get:
+      operationId: getSetup
+      summary: Whether setup is needed, so the web app knows whether to show setup or sign-in. Says nothing else.
+      x-role: none
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [needed]
+                properties:
+                  needed: { type: boolean, description: 'True while a setup code is live: before the first admin exists, and after reset-admin until setup succeeds.' }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: setUp
+      summary: Make the first admin with the code from the log. Works once; reset-admin makes a new code.
+      x-role: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, password]
+              properties:
+                code: { type: string, description: The setup code that the server wrote to its log. }
+                name: { type: string, minLength: 1 }
+                password: { type: string, minLength: 12, writeOnly: true, description: 12 characters or more. No other rule. }
+      responses:
+        '201':
+          description: The admin exists and is signed in.
+          headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } }
+        '403': { description: 'setup_code: the code is wrong or from before a restart.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '409': { description: 'setup_done: an admin exists already.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /session:
+    post:
+      operationId: signIn
+      summary: Sign in with name and password. A wrong name and a wrong password answer the same.
+      x-role: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password]
+              properties:
+                name: { type: string }
+                password: { type: string, writeOnly: true }
+      responses:
+        '204':
+          description: Signed in.
+          headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
+        '401': { description: 'sign_in_failed: the name or the password is wrong.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '429':
+          description: 'Too many failures from this address or for this name. Also a right password is refused until then.'
+          headers: { Retry-After: { description: Seconds to wait., schema: { type: integer } } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: signOut
+      summary: Sign out. The session ends at once.
+      x-role: viewer
+      responses:
+        '204': { description: Signed out. }
+        default: { $ref: '#/components/responses/Problem' }
+  /me:
+    get:
+      operationId: getMe
+      summary: Who is signed in, and with which role.
+      x-role: viewer
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /overview:
+    get:
+      operationId: getOverview
+      summary: Numbers and problems for all sites together, or only the ones named.
+      x-role: viewer
+      parameters:
+        - { name: site, in: query, description: Repeat for several. Leave out for all., schema: { type: array, items: { type: string } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Overview' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /sites/{site}/decisions:
+    parameters: [{ $ref: '#/components/parameters/Site' }]
+    get:
+      operationId: listDecisions
+      summary: Active bans from our own copy. Never starts a CrowdSec command.
+      x-role: viewer
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: q, in: query, description: 'Address, range, reason or country.', schema: { type: string, maxLength: 100 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, synced_at]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Decision' } }
+                  next: { type: string, description: Pass back as cursor. Missing on the last page. }
+                  synced_at: { type: string, format: date-time, description: How fresh this is. Shown when a site is offline. }
+        default: { $ref: '#/components/responses/Problem' }
+  /bans:
+    post:
+      operationId: createBan
+      summary: Ban on one, several or all sites. Each site answers for itself.
+      x-role: operator
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value, duration, sites]
+              properties:
+                value: { type: string, examples: [203.0.113.48, 203.0.113.0/24] }
+                duration: { type: string, examples: [4h, 168h] }
+                action: { type: string, enum: [ban, captcha, throttle], default: ban }
+                reason: { type: string, maxLength: 200 }
+                sites: { type: array, minItems: 1, items: { type: string }, description: 'Site IDs, or the single word all.' }
+            example: { value: 203.0.113.48, duration: 4h, sites: [harbor, cabin] }
+      responses:
+        '207':
+          description: One result per site. An offline site is queued and applied when it reconnects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [site, state]
+                      properties:
+                        site: { type: string }
+                        state: { type: string, enum: [applied, queued, failed] }
+                        problem: { $ref: '#/components/schemas/Problem' }
+        default: { $ref: '#/components/responses/Problem' }
+  /sites/{site}/allowlists/{list}/entries:
+    parameters:
+      - { $ref: '#/components/parameters/Site' }
+      - { name: list, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: addAllowlistEntry
+      summary: Allow an address or range.
+      x-role: operator
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AllowlistEntry' } } }
+      responses:
+        '201': { description: Added, content: { application/json: { schema: { $ref: '#/components/schemas/AllowlistEntry' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /events:
+    get:
+      operationId: streamEvents
+      summary: One live stream per client for all sites. Replaces every timer in the UI.
+      x-role: viewer
+      parameters: [{ name: Last-Event-ID, in: header, schema: { type: string } }]
+      responses:
+        '200': { description: 'Events: decision.added, decision.removed, alert.added, site.offline, site.online, job.progress', content: { text/event-stream: { schema: { type: string } } } }
+        default: { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: csm_session }
+    token: { type: http, scheme: bearer, description: Named device token with a role. Can be ended at any time. }
+  parameters:
+    Site: { name: site, in: path, required: true, schema: { type: string }, example: harbor }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: true, description: Sending the same key again returns the first answer., schema: { type: string, format: uuid } }
+  headers:
+    SessionCookie:
+      description: 'csm_session: HttpOnly, SameSite=Strict, Path=/, and Secure unless the request came over plain HTTP from a private address.'
+      schema: { type: string }
+  responses:
+    Problem: { description: 'Any error, always in this shape', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  schemas:
+    Problem:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, description: Stable. Programs may depend on it. }
+        message: { type: string, description: Plain words for a person. }
+        fix: { type: string, description: What to do next. }
+    Role: { type: string, enum: [viewer, operator, admin], description: Each role can do everything the one before it can. }
+    Me:
+      type: object
+      required: [name, role]
+      properties:
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+    Capability:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, enum: [supported, needs_setup, unsupported] }
+        reason: { type: string }
+        steps: { type: array, items: { type: string } }
+    Capabilities:
+      type: object
+      required: [sites]
+      properties:
+        sites: { type: array, items: { $ref: '#/components/schemas/SiteCapabilities' }, description: In the order the sites were added. }
+    SiteCapabilities:
+      type: object
+      required: [id, name, online, setup, reached_by, proxies]
+      properties:
+        id: { type: string, description: 'Used in addresses: /sites/{site}/…' }
+        name: { type: string }
+        online:
+          type: boolean
+          description: >
+            Its bans were read in the last 38 minutes, since the manager started, and its CrowdSec takes our key. False until the first
+            answer after a start. An offline site is still listed with everything else.
+        setup: { type: string, enum: [independent, pangolin, pangolin_tunnel, standalone] }
+        reached_by: { type: string, enum: [docker, local, helper] }
+        proxies: { type: array, items: { $ref: '#/components/schemas/ProxyCapabilities' } }
+    ProxyCapabilities:
+      type: object
+      required: [id, kind, features]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [traefik, nginx, npm, npmplus, nginxui, caddy, caddyui] }
+        features: { type: object, additionalProperties: { $ref: '#/components/schemas/Capability' } }
+    Version:
+      type: object
+      required: [version, commit]
+      properties:
+        version: { type: string, examples: [3.0.0] }
+        commit: { type: string, description: unknown when the build does not say. }
+        built_at: { type: string, format: date-time, description: When the code it was built from was committed. Left out when the build does not say. }
+        newer: { type: string, description: Left out when there is none or the check is off. }
+    Overview:
+      type: object
+      required: [attacks_today, active_bans, problems]
+      properties:
+        attacks_today: { type: integer }
+        active_bans: { type: integer }
+        problems:
+          type: array
+          items:
+            type: object
+            required: [site, severity, title, action]
+            properties:
+              site: { type: string }
+              severity: { type: string, enum: [critical, warning, info] }
+              title: { type: string }
+              action: { type: string, description: The one thing to do about it. }
+    Decision:
+      type: object
+      required: [id, site, scope, value, action, reason, ends_at]
+      properties:
+        id: { type: integer, format: int64 }
+        site: { type: string }
+        scope: { type: string, enum: [ip, range, country, as] }
+        value: { type: string }
+        action: { type: string }
+        reason: { type: string }
+        origin: { type: string }
+        country: { type: string }
+        ends_at: { type: string, format: date-time }
+    AllowlistEntry:
+      type: object
+      required: [value]
+      properties:
+        value: { type: string, examples: [192.0.2.200, 192.0.2.0/29] }
+        note: { type: string, maxLength: 200 }
+        expires: { type: string, format: date-time }
