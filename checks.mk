@@ -25,14 +25,17 @@ budgets:
 
 # The proxy container tests in test/containers, with real proxies and CrowdSec in Docker:
 # a changed module's, or all of them when the lab or the job changed. PROXY_BASE is what
-# to compare with; empty runs all of them.
+# to compare with; empty runs all of them. It is read from the environment, never pasted
+# into the commands, because a branch name may hold anything.
 PROXY_BASE ?= origin/v3
+export PROXY_BASE
 check-proxies:
 	@set -e; \
-	if [ -n "$(PROXY_BASE)" ]; then changed=$$(git diff --name-only "$(PROXY_BASE)...HEAD"); else changed=checks.mk; fi; \
+	if [ -n "$$PROXY_BASE" ]; then changed=$$(git diff --no-renames --name-only "$$PROXY_BASE...HEAD"); else changed=checks.mk; fi; \
 	cd test/containers; \
 	out=$$(gofmt -l .) && test -z "$$out" || { echo "$$out"; echo "run gofmt -w"; exit 1; }; \
 	go vet -tags proxies ./...; \
+	golangci-lint run --config ../../.golangci.yml --build-tags proxies ./...; \
 	tags=$$(printf '%s\n' "$$changed" | go run ./proxylab/proxytags); \
 	if [ -z "$$tags" ]; then echo "No proxy module and no part of the lab changed."; \
 	else echo "Proxy tests: $$tags"; go test -race -shuffle=on -count=1 -timeout 25m -tags "$$tags" ./...; fi

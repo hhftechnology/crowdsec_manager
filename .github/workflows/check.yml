@@ -45,8 +45,9 @@ jobs:
         with: { persist-credentials: false, fetch-depth: 0 } # to compare with the base
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: test/containers/go.mod, cache-dependency-path: test/containers/go.sum }
-      - run: make -f checks.mk check-proxies PROXY_BASE="$BASE"
-        env: { BASE: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}" }
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+      - run: make -f checks.mk check-proxies
+        env: { PROXY_BASE: "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}" }
   # One name to require in branch protection. Red unless every needed job succeeded.
   all-checks:
     if: always()
