@@ -53,10 +53,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [code, name, password]
+              required: [code, password]
               properties:
                 code: { type: string, description: The setup code that the server wrote to its log. }
-                name: { type: string, minLength: 1 }
+                name: { type: string, maxLength: 100, description: 'Needed to make the first admin. After reset-admin the admin keeps their name, and this is ignored.' }
                 password: { type: string, minLength: 12, writeOnly: true, description: 12 characters or more. No other rule. }
       responses:
         '201':
@@ -84,11 +84,11 @@ paths:
                 password: { type: string, writeOnly: true }
       responses:
         '204':
-          description: Signed in.
+          description: 'Signed in. Two cookies: the session, and csm_device, which marks this browser for a year (Path=/api/v1/session). A browser with it is not held by a slow-down that others caused for the same name.'
           headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
         '401': { description: 'sign_in_failed: the name or the password is wrong.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
         '429':
-          description: 'Too many failures from this address or for this name. Also a right password is refused until then.'
+          description: 'Too many failures from this address or for this name, or from this browser when it carries csm_device. Also a right password is refused until then.'
           headers: { Retry-After: { description: Seconds to wait., schema: { type: integer } } }
           content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
         default: { $ref: '#/components/responses/Problem' }
@@ -97,7 +97,9 @@ paths:
       summary: Sign out. The session ends at once.
       x-role: viewer
       responses:
-        '204': { description: Signed out. }
+        '204':
+          description: Signed out. The cookie is emptied too.
+          headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
         default: { $ref: '#/components/responses/Problem' }
   /me:
     get:
@@ -106,6 +108,78 @@ paths:
       x-role: viewer
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /tokens:
+    get:
+      operationId: listTokens
+      summary: The tokens of programs, in the order they were made. Their secrets are never shown again.
+      x-role: admin
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Token' } }
+                  next: { type: string, description: Pass back as cursor. Missing on the last page. }
+        default: { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: makeToken
+      summary: 'Make a token for a program. Its role is never more than its maker has, now or later, and it goes with its maker. Only a person can make one.'
+      x-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                role: { $ref: '#/components/schemas/Role' }
+      responses:
+        '201':
+          description: 'Made. secret is shown this once: the program sends it as "Authorization: Bearer <secret>".'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, secret]
+                properties:
+                  token: { $ref: '#/components/schemas/Token' }
+                  secret: { type: string, description: Starts with csm_. }
+        default: { $ref: '#/components/responses/Problem' }
+  /tokens/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer, format: int64 } }]
+    delete:
+      operationId: deleteToken
+      summary: Delete a token. A program that uses it is refused from its next request.
+      x-role: admin
+      responses:
+        '204': { description: Deleted. }
+        '404': { description: 'no_such_token.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /system/my-address:
+    get:
+      operationId: getMyAddress
+      summary: The address the manager sees for you, after trusted proxies. It is never banned here.
+      x-role: viewer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address]
+                properties:
+                  address: { type: string }
         default: { $ref: '#/components/responses/Problem' }
   /overview:
     get:
@@ -225,6 +299,16 @@ components:
         message: { type: string, description: Plain words for a person. }
         fix: { type: string, description: What to do next. }
     Role: { type: string, enum: [viewer, operator, admin], description: Each role can do everything the one before it can. }
+    Token:
+      type: object
+      required: [id, name, role, made_by, made]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role', description: 'The role it acts with now: its own, or its maker''s when that is lower.' }
+        made_by: { type: string, description: The name of the person who made it. }
+        made: { type: string, format: date-time }
+        used: { type: string, format: date-time, description: Missing when never used. }
     Me:
       type: object
       required: [name, role]

@@ -43,11 +43,12 @@ var roleNames = map[string]Role{"none": roleNone, "viewer": Viewer, "operator": 
 //nolint:gochecknoglobals // a fixed table
 var openOperations = map[string]string{"getSetup": "GET /setup", "setUp": "POST /setup", "signIn": "POST /session"}
 
-// Person is who is asking.
+// Person is who is asking. Token is the number of the token a program sent, and 0 for a person.
 type Person struct {
-	ID   int64
-	Name string
-	Role Role
+	ID    int64
+	Name  string
+	Role  Role
+	Token int64
 }
 
 // Who identifies the caller. false means not signed in.
@@ -167,6 +168,8 @@ func (g gate) allow(need Role) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), personKey{}, p))
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		// The generated handlers see only a context. Sign-in needs the address and the cookie.
+		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, exchange{r, w}))
 		g.next.ServeHTTP(w, r)
 	})
 }
@@ -291,6 +294,29 @@ func isJSON(contentType string) bool {
 }
 
 type personKey struct{}
+
+type requestKey struct{}
+
+// exchange is the request that the gate let through, and where its answer goes.
+type exchange struct {
+	r *http.Request
+	w http.ResponseWriter
+}
+
+// requestFrom is the request that the gate let through.
+func requestFrom(ctx context.Context) (*http.Request, bool) {
+	e, ok := ctx.Value(requestKey{}).(exchange)
+	return e.r, ok
+}
+
+// setCookie adds a cookie to the answer. The generated code can set only one Set-Cookie header.
+func setCookie(ctx context.Context, c *http.Cookie) bool {
+	e, ok := ctx.Value(requestKey{}).(exchange)
+	if ok {
+		http.SetCookie(e.w, c)
+	}
+	return ok
+}
 
 // PersonFrom is who asked, for the handlers. false on routes that need no sign-in.
 func PersonFrom(ctx context.Context) (Person, bool) {
