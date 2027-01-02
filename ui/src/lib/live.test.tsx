@@ -56,7 +56,7 @@ test('reload marks everything as old', () => {
   expect(spy).toHaveBeenCalledWith()
 })
 
-test('a stream the server refused is not opened again, and the session is checked once', () => {
+test('a stream the server refused is not opened again at once, and the session is checked once', () => {
   const client = new QueryClient()
   const check = vi.spyOn(session, 'check').mockResolvedValue()
   renderHook(() => useLive(), { wrapper: withClient(client) })
@@ -66,6 +66,26 @@ test('a stream the server refused is not opened again, and the session is checke
   s.onerror?.()
   expect(check).toHaveBeenCalledOnce()
   expect(FakeSource.made).toHaveLength(1)
+})
+
+test('a stream that broke while the session still counts opens again after a pause, and everything is loaded again', async () => {
+  vi.useFakeTimers()
+  try {
+    const client = new QueryClient()
+    const spy = vi.spyOn(client, 'invalidateQueries')
+    vi.spyOn(session, 'check').mockResolvedValue()
+    renderHook(() => useLive(), { wrapper: withClient(client) })
+    const s = FakeSource.made[0]
+    s.readyState = FakeSource.CLOSED
+    s.onerror?.()
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(FakeSource.made).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(FakeSource.made).toHaveLength(2)
+    expect(spy).toHaveBeenCalledWith() // what happened during the break was missed
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('signed out: no stream at all', () => {

@@ -7,6 +7,8 @@ import { session, useSession } from './session'
 let source: EventSource | null = null
 let users = 0
 let refused = false
+/** How long to wait before opening a stream again that broke while the session still counted. */
+const pause = 5_000
 
 /** {kind, site} from one line of the stream, or nothing when it is not an event. */
 const read = (text: string): { kind: string; site?: string } | undefined => {
@@ -37,7 +39,17 @@ const start = (client: QueryClient) => {
     refused = true
     s.close()
     if (source === s) source = null
-    void session.check()
+    // A 401 signs out through the client. Any other answer, as while the server restarts, means the
+    // session still counts: open the stream again after a pause, and load everything, as events were missed.
+    void session.check().then(() => {
+      if (session.get().state !== 'signed-in') return
+      setTimeout(() => {
+        refused = false
+        if (users === 0 || source || session.get().state !== 'signed-in') return
+        source = start(client)
+        void client.invalidateQueries()
+      }, pause)
+    })
   }
   return s
 }
