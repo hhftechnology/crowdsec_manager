@@ -140,7 +140,7 @@ func TestMissingContainer(t *testing.T) {
 	for what, err := range map[string]error{
 		"exec":  c.Exec(t.Context(), "gone", []string{"true"}, nil, nil, nil),
 		"read":  readErr,
-		"write": c.WriteFile(t.Context(), "gone", "/etc/x", nil, 0o600),
+		"write": c.WriteFile(t.Context(), "gone", "/etc/x", nil, 0o600, nil),
 		"empty": c.Exec(t.Context(), "", []string{"true"}, nil, nil, nil),
 		"dots":  c.Exec(t.Context(), "..", []string{"true"}, nil, nil, nil),
 	} {
@@ -176,7 +176,7 @@ func TestStartOfAnID(t *testing.T) {
 	_, logsErr := c.Logs(t.Context(), "cafe", time.Time{}, false)
 	for what, err := range map[string]error{
 		"exec": c.Exec(t.Context(), "cafe", []string{"true"}, nil, nil, nil), "read": readErr, "status": statusErr, "logs": logsErr,
-		"write": c.WriteFile(t.Context(), "cafe", "/etc/f", nil, 0o600), "whole id": c.Exec(t.Context(), "cafe1234", []string{"true"}, nil, nil, nil),
+		"write": c.WriteFile(t.Context(), "cafe", "/etc/f", nil, 0o600, nil), "whole id": c.Exec(t.Context(), "cafe1234", []string{"true"}, nil, nil, nil),
 	} {
 		if !errors.Is(err, host.ErrNotFound) {
 			t.Errorf("%s: %v", what, err)

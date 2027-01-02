@@ -83,7 +83,7 @@ func TestPathOutsideRoot(t *testing.T) {
 			if got, err := h.ReadFile(t.Context(), "", path); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("read = %q, %v, want ErrNotAllowed", got, err)
 			}
-			if err := h.WriteFile(t.Context(), "", path, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+			if err := h.WriteFile(t.Context(), "", path, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("write: err = %v, want ErrNotAllowed", err)
 			}
 		})
@@ -115,14 +115,14 @@ func TestLinkIntoAnotherRoot(t *testing.T) {
 	link(t, enabled, alias)
 	h := newHost(t, alias, available)
 	for _, path := range []string{alias + "/absolute", alias + "/relative", enabled + "/relative"} {
-		if err := h.WriteFile(t.Context(), "", path, []byte(path), 0o600); err != nil {
+		if err := h.WriteFile(t.Context(), "", path, []byte(path), 0o600, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := h.ReadFile(t.Context(), "", available+"/site"); err != nil || string(got) != path {
 			t.Errorf("after writing %s: %q, %v", path, got, err)
 		}
 	}
-	if err := h.WriteFile(t.Context(), "", alias+"/dangling", []byte("x"), 0o600); err != nil {
+	if err := h.WriteFile(t.Context(), "", alias+"/dangling", []byte("x"), 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(available + "/later"); err != nil || string(got) != "x" {
@@ -145,13 +145,13 @@ func TestRootThatComesLater(t *testing.T) {
 	if _, err := h.ReadFile(t.Context(), "", dir+"/file"); !errors.Is(err, host.ErrNotFound) {
 		t.Errorf("read: err = %v, want ErrNotFound", err)
 	}
-	if err := h.WriteFile(t.Context(), "", dir+"/file", nil, 0o600); !errors.Is(err, host.ErrNotFound) {
+	if err := h.WriteFile(t.Context(), "", dir+"/file", nil, 0o600, nil); !errors.Is(err, host.ErrNotFound) {
 		t.Errorf("write: err = %v, want ErrNotFound", err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.WriteFile(t.Context(), "", dir+"/file", []byte("x"), 0o600); err != nil {
+	if err := h.WriteFile(t.Context(), "", dir+"/file", []byte("x"), 0o600, nil); err != nil {
 		t.Errorf("after the package was installed: %v", err)
 	}
 }
@@ -174,7 +174,7 @@ func TestOnlyRegularFiles(t *testing.T) {
 		if _, err := h.ReadFile(t.Context(), "", path); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("read %s: err = %v, want ErrNotAllowed", path, err)
 		}
-		if err := h.WriteFile(t.Context(), "", path, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+		if err := h.WriteFile(t.Context(), "", path, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("write %s: err = %v, want ErrNotAllowed", path, err)
 		}
 	}

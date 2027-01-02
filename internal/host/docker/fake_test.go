@@ -330,6 +330,8 @@ func (e *engine) coreutils(p *proc) int {
 	case cmd == "tee --" && old != nil && old.mode == 0o600:
 		old.data, _ = io.ReadAll(p.in)
 		p.out(1, string(old.data))
+	case strings.HasPrefix(cmd, "ln -T -- ") && files[p.Cmd[3]] != nil && old == nil:
+		files[last] = files[p.Cmd[3]]
 	case strings.HasPrefix(cmd, "mv -T -- ") && files[p.Cmd[3]] != nil && (old == nil || !old.dir):
 		files[last] = files[p.Cmd[3]]
 		delete(files, p.Cmd[3])

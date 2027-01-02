@@ -36,7 +36,7 @@ func TestWriteFile(t *testing.T) {
 	b.files["/etc/new.csm-new"] = &file{data: []byte("somebody else's")}
 	c := serve(t, e)
 	for _, p := range []string{"/etc/link", "/etc/new"} {
-		if err := c.WriteFile(t.Context(), "crowdsec", p, []byte("fresh"), 0o640); err != nil {
+		if err := c.WriteFile(t.Context(), "crowdsec", p, []byte("fresh"), 0o640, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestWriteFileUser(t *testing.T) {
 		}
 		b.files["/data/f"] = &file{data: []byte("old"), uid: c.owner, gid: group}
 		start := time.Now()
-		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o640)
+		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o640, nil)
 		if c.user == "" {
 			if d := time.Since(start); d > 2*time.Second {
 				t.Errorf("%s: refused only after %v, though there was nothing to clean up", name, d)
@@ -168,7 +168,7 @@ func TestWriteFileOwnerLooks(t *testing.T) {
 			p.out(1, c.owner)
 			return c.code
 		}
-		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600)
+		err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600, nil)
 		if (err == nil) != (c.want == "new") || !slices.Equal(looked, []string{"0", "1000:1000"}) {
 			t.Errorf("%s: %v, looked as %q", name, err, looked)
 		}
@@ -201,11 +201,11 @@ func TestWriteFileThroughOwnedLink(t *testing.T) {
 	ownedLinks(b)
 	c := serve(t, e)
 	for _, p := range []string{"/data/evil", "/data/new", "/srv/hop", "/data/conf/shadow", "/data/conf/another"} {
-		if err := c.WriteFile(t.Context(), "crowdsec", p, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+		if err := c.WriteFile(t.Context(), "crowdsec", p, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
-	if err := c.WriteFile(t.Context(), "crowdsec", "/data/fine", []byte("new"), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), "crowdsec", "/data/fine", []byte("new"), 0o600, nil); err != nil {
 		t.Error(err)
 	}
 	b.only(t, map[string]string{"/etc/cs/shadow": "old", "/etc/own": "new"})
@@ -225,7 +225,7 @@ func TestWriteFilePlantedLink(t *testing.T) {
 		}
 		return e.coreutils(p)
 	}
-	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err == nil {
 		t.Error("no error")
 	}
 	b.only(t, nil)
@@ -244,12 +244,12 @@ func TestWriteFileRefused(t *testing.T) {
 		"/etc/a/../f":   host.ErrNotAllowed,
 		"/run/key":      host.ErrNotAllowed,
 	} {
-		err := c.WriteFile(t.Context(), "crowdsec", p, []byte("x"), 0o600)
+		err := c.WriteFile(t.Context(), "crowdsec", p, []byte("x"), 0o600, nil)
 		if err == nil || want != nil && !errors.Is(err, want) {
 			t.Errorf("%s: %v, want %v", p, err, want)
 		}
 	}
-	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/big", make([]byte, 4<<20+1), 0o600); !errors.Is(err, host.ErrTooLarge) {
+	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/big", make([]byte, 4<<20+1), 0o600, nil); !errors.Is(err, host.ErrTooLarge) {
 		t.Errorf("more than 4 MB: %v", err)
 	}
 	b.only(t, nil)
@@ -257,7 +257,7 @@ func TestWriteFileRefused(t *testing.T) {
 		t.Errorf("text went where nobody finds it: %q", b.buried)
 	}
 	b.stopped = true
-	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("x"), 0o600); err == nil || !strings.Contains(err.Error(), "not run") {
+	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("x"), 0o600, nil); err == nil || !strings.Contains(err.Error(), "not run") {
 		t.Errorf("stopped container: %v", err)
 	}
 }
@@ -271,7 +271,7 @@ func TestWriteFileMountedFile(t *testing.T) {
 	b.files["/etc/link"] = &file{link: "/etc/single"}
 	c := serve(t, e)
 	for _, p := range []string{"/etc/single", "/etc//single", "/etc/link"} {
-		err := c.WriteFile(t.Context(), "crowdsec", p, []byte("new"), 0o600)
+		err := c.WriteFile(t.Context(), "crowdsec", p, []byte("new"), 0o600, nil)
 		if !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "/etc/single is mounted as a single file") || !strings.Contains(err.Error(), "mount its folder") {
 			t.Errorf("%s: %v", p, err)
 		}
@@ -279,7 +279,7 @@ func TestWriteFileMountedFile(t *testing.T) {
 	if users := usersOf(e); users != nil || uploads(e) {
 		t.Errorf("something was tried, as %q", users)
 	}
-	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/other", []byte("new"), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), "crowdsec", "/etc/other", []byte("new"), 0o600, nil); err != nil {
 		t.Errorf("a file in a mounted folder: %v", err)
 	}
 	b.only(t, map[string]string{"/etc/single": "old", "/etc/other": "new"})
@@ -299,7 +299,7 @@ func TestWriteFileChecksFolderFirst(t *testing.T) {
 			}
 			return e.coreutils(p)
 		}
-		if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+		if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err == nil {
 			t.Errorf("%s fails: no error", broken)
 		}
 		if uploads(e) {

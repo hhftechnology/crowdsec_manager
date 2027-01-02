@@ -33,7 +33,7 @@ func TestRealWrite(t *testing.T) {
 			box := start(t, append(args, "alpine", "sleep", "300")...)
 			write := func(p, text string, mode os.FileMode) {
 				t.Helper()
-				if err := c.WriteFile(t.Context(), box, p, []byte(text), mode); err != nil {
+				if err := c.WriteFile(t.Context(), box, p, []byte(text), mode, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -61,7 +61,7 @@ func TestRealWrite(t *testing.T) {
 			}
 			asRoot(t, box, "chown", "1234:4321", "/srv")
 			asRoot(t, box, "chown", "99:99", odd)
-			if err := c.WriteFile(t.Context(), box, odd, []byte("x"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+			if err := c.WriteFile(t.Context(), box, odd, []byte("x"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 				t.Errorf("a file in the folder of another user: %v", err)
 			}
 			if got := asRoot(t, box, "ls", "-A", "/srv"); "/srv/"+got != odd {
@@ -80,7 +80,7 @@ func TestRealWriteWithoutRights(t *testing.T) {
 	c := realClient(t)
 	box := start(t, "--cap-drop", "ALL", "alpine", "sleep", "300")
 	asRoot(t, box, "chown", "1000:1000", "/srv")
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); err == nil {
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600, nil); err == nil {
 		t.Error("no error")
 	}
 	if got := asRoot(t, box, "ls", "-A", "/srv"); got != "" {
@@ -91,7 +91,7 @@ func TestRealWriteWithoutRights(t *testing.T) {
 	asRoot(t, box, "chown", "0:0", "/srv")
 	asRoot(t, box, "touch", "/srv/f")
 	asRoot(t, box, "chown", "1000:1000", "/srv/f")
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600, nil); err != nil {
 		t.Errorf("a file of user 1000 in root's folder: %v", err)
 	}
 	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/f"); got != "600 1000:1000" {
@@ -107,7 +107,7 @@ func TestRealPrivateFolders(t *testing.T) {
 	asRoot(t, box, "touch", "/srv/a/b/f")
 	asRoot(t, box, "chmod", "700", "/srv/a", "/srv/a/b")
 	asRoot(t, box, "chown", "-R", "1000:1000", "/srv/a")
-	if err := c.WriteFile(t.Context(), box, "/srv/a/b/f", []byte("new"), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), box, "/srv/a/b/f", []byte("new"), 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/a/b/f"); got != "600 1000:1000" {
@@ -126,7 +126,7 @@ func TestRealGroupOfFolder(t *testing.T) {
 	asRoot(t, box, "chown", "1000:1000", "/srv/f")
 	asRoot(t, box, "chown", "1000:2000", "/srv")
 	asRoot(t, box, "chmod", "2755", "/srv")
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o640); err != nil {
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o640, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := asRoot(t, box, "stat", "-c", "%a %u:%g", "/srv/f"); got != "640 1000:1000" {
@@ -142,7 +142,7 @@ func TestRealTmpfs(t *testing.T) {
 		t.Errorf("Docker now sees a tmpfs (%v); update the comment on ReadFile", err)
 	}
 	for _, p := range []string{"/t/f", "/t/new"} {
-		if err := c.WriteFile(t.Context(), box, p, []byte("text"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+		if err := c.WriteFile(t.Context(), box, p, []byte("text"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
@@ -173,7 +173,7 @@ func TestRealSwappedForLink(t *testing.T) {
 				asRoot(t, box, "mkdir", "-p", "/data/conf", "/etc/crowdsec")
 				asRoot(t, box, "chmod", "755", "/data", "/data/conf", "/etc/crowdsec") // whatever umask Docker has
 				for p, text := range map[string]string{"/data/conf/config.yaml": "mine", "/etc/crowdsec/config.yaml": "root's"} {
-					if err := c.WriteFile(t.Context(), box, p, []byte(text), 0o600); err != nil {
+					if err := c.WriteFile(t.Context(), box, p, []byte(text), 0o600, nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -182,7 +182,7 @@ func TestRealSwappedForLink(t *testing.T) {
 				if out, err := exec.Command("docker", "exec", "-d", "-u", "1000:1000", box, "sh", "-c", attack).CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, out)
 				}
-				err := c.WriteFile(t.Context(), box, "/data/conf/config.yaml", []byte("from manager"), 0o600)
+				err := c.WriteFile(t.Context(), box, "/data/conf/config.yaml", []byte("from manager"), 0o600, nil)
 				t.Logf("write: %v; /data: %q", err, asRoot(t, box, "ls", "-l", "/data"))
 				if got := asRoot(t, box, "stat", "-c", "%u", "/etc/crowdsec/config.yaml"); got != "0" {
 					t.Errorf("root's file now belongs to %s", got)
@@ -206,7 +206,7 @@ func TestRealMountedFile(t *testing.T) {
 	}
 	c := realClient(t)
 	box := start(t, "-v", onHost+":/srv/f", "alpine", "sleep", "300")
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600); !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "mount its folder") {
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte("new"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) || !strings.Contains(err.Error(), "mount its folder") {
 		t.Errorf("got %v", err)
 	}
 	if got := asRoot(t, box, "cat", "/srv/f"); got != "old" {
@@ -223,12 +223,12 @@ func TestRealWriteCancelled(t *testing.T) {
 	c := realClient(t)
 	box := start(t, "alpine", "sleep", "300")
 	old, fresh := strings.Repeat("o", 1000), strings.Repeat("n", 3<<20)
-	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte(old), 0o600); err != nil {
+	if err := c.WriteFile(t.Context(), box, "/srv/f", []byte(old), 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
 	for after := time.Duration(0); ; after += 15 * time.Millisecond {
 		ctx, cancel := context.WithTimeout(t.Context(), after)
-		err := c.WriteFile(ctx, box, "/srv/f", []byte(fresh), 0o600)
+		err := c.WriteFile(ctx, box, "/srv/f", []byte(fresh), 0o600, nil)
 		cancel()
 		want := old
 		if err == nil {
