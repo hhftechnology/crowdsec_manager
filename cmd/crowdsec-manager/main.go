@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/hhftechnology/crowdsec-manager/internal/helper/pair"
 	"github.com/hhftechnology/crowdsec-manager/internal/platform"
 	"github.com/hhftechnology/crowdsec-manager/internal/store"
 )
@@ -24,8 +25,17 @@ var version string
 const usage = `usage: crowdsec-manager <command>
 
 Commands:
-  serve    run the server
-  version  say which build this is
+  serve                            run the server
+  helper code [name]               make a code that lets a helper on another machine pair with this manager
+  helper list                      show the helpers
+  helper remove <name or number>   forget a helper
+  version                          say which build this is
+
+On the other machine:
+  helper --server <address> --code <code>   pair this machine with the manager
+
+  Everybody on that machine can read a command line while it runs. To avoid that, set CSM_HELPER_SERVER and
+  CSM_HELPER_CODE instead, and run only: helper
 `
 
 func main() {
@@ -50,6 +60,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		info, _ := debug.ReadBuildInfo()
 		_, _ = fmt.Fprintln(stdout, describeVersion(version, info))
 		return 0
+	case command == "helper":
+		return helper(ctx, args[1:], environ, stdout, stderr)
 	case command != "" && command != "serve" && command != "version":
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", command)
 	}
@@ -93,8 +105,13 @@ func serveWith(ctx context.Context, cfg platform.Config, log *slog.Logger, makeW
 		err = errors.Join(err, sites.wait())
 	}()
 
+	key, err := pair.MakeKey(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
+	mux.Handle("GET /helper/pair", pair.NewManager(ctx, db, key, cfg.Callers(log), log))
 	return platform.Serve(ctx, cfg.Addr, mux, func(a net.Addr) {
 		log.Info("listening", "address", a.String())
 		// Not before: each start takes the key from a manager that already runs. One that is started

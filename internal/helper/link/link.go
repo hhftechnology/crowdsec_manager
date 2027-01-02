@@ -25,11 +25,14 @@ const (
 	maxStreams   = 32
 	streamBuffer = 256 << 10
 	// A header or trailer above this ends the whole connection, so long texts belong in the body.
-	maxHeader = 64 << 10
+	maxHeader  = 64 << 10
+	headerTime = 10 * time.Second
 )
 
 // ErrWrongKey means the other side is not the one we paired with.
 var ErrWrongKey = errors.New("the other side has a different key than when it was paired")
+
+var errSameKey = errors.New("both sides have the same key; was a key file copied?")
 
 // Serve answers the manager's requests on c until the connection ends or ctx is done. It closes c.
 // The error is nil if both sides had agreed on encryption and the connection ended later by itself.
@@ -48,15 +51,17 @@ func Serve(ctx context.Context, c net.Conn, own ed25519.PrivateKey, manager ed25
 func serve(ctx context.Context, c net.Conn, h http.Handler) error {
 	var p http.Protocols
 	p.SetHTTP2(true)
+	return serveWith(ctx, c, &http.Server{Handler: h, Protocols: &p, ReadHeaderTimeout: headerTime, HTTP2: http2(15 * time.Second)})
+}
+
+// serveWith lets s answer on c only, and ends when that connection does.
+func serveWith(ctx context.Context, c net.Conn, s *http.Server) error {
 	l := &single{conn: c, closed: make(chan struct{})}
-	s := &http.Server{
-		Handler: h, Protocols: &p, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: maxHeader,
-		HTTP2: http2(15 * time.Second),
-		ConnState: func(_ net.Conn, st http.ConnState) {
-			if st == http.StateClosed {
-				_ = l.Close()
-			}
-		},
+	s.MaxHeaderBytes = maxHeader
+	s.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateClosed {
+			_ = l.Close()
+		}
 	}
 	defer func() { _ = c.Close() }() // a stop before s.Serve has taken the connection would leave it open
 	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
@@ -78,20 +83,21 @@ func Client(ctx context.Context, c net.Conn, own ed25519.PrivateKey, helper ed25
 	}
 	var p http.Protocols
 	p.SetHTTP2(true)
-	t := &http.Transport{
-		Protocols:              &p,
-		DialTLSContext:         func(context.Context, string, string) (net.Conn, error) { return tc, nil },
-		HTTP2:                  http2(idle),
-		MaxResponseHeaderBytes: maxHeader,
-		DisableCompression:     true, // a small answer could unpack into gigabytes
-	}
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() }) // NewClientConn writes without looking at ctx
-	cc, err := t.NewClientConn(ctx, "https", "helper:443")
+	return clientWith(ctx, tc, &http.Transport{Protocols: &p, HTTP2: http2(idle)})
+}
+
+// clientWith lets t send its requests on c only.
+func clientWith(ctx context.Context, c *tls.Conn, t *http.Transport) (*http.ClientConn, error) {
+	t.DialTLSContext = func(context.Context, string, string) (net.Conn, error) { return c, nil }
+	t.MaxResponseHeaderBytes = maxHeader
+	t.DisableCompression = true                                        // a small answer could unpack into gigabytes
+	stop := context.AfterFunc(ctx, func() { _ = c.NetConn().Close() }) // NewClientConn writes without looking at ctx
+	cc, err := t.NewClientConn(ctx, "https", "inside:443")
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("start HTTP/2 to the helper: %w", err), tc.Close())
+		return nil, errors.Join(fmt.Errorf("start HTTP on the connection: %w", err), c.Close())
 	}
 	return cc, nil
 }
@@ -116,11 +122,22 @@ func handshake(ctx context.Context, c *tls.Conn) error {
 	return nil
 }
 
-// config trusts exactly one key. Names and dates in certificates play no part, so a wrong clock changes nothing.
+// config trusts exactly one key.
 func config(own ed25519.PrivateKey, peer ed25519.PublicKey) (*tls.Config, error) {
 	if peer.Equal(own.Public()) {
-		return nil, errors.New("both sides have the same key; was a key file copied?")
+		return nil, errSameKey
 	}
+	return configWith(own, "h2", func(k ed25519.PublicKey) error {
+		if !k.Equal(peer) {
+			return ErrWrongKey
+		}
+		return nil
+	})
+}
+
+// configWith trusts the keys that check accepts, but never our own. Names and dates in certificates play no
+// part, so a wrong clock changes nothing. As client, TLS 1.3 asks check before it shows our own key.
+func configWith(own ed25519.PrivateKey, proto string, check func(ed25519.PublicKey) error) (*tls.Config, error) {
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1)}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, own.Public(), own)
 	if err != nil {
@@ -132,18 +149,27 @@ func config(own ed25519.PrivateKey, peer ed25519.PublicKey) (*tls.Config, error)
 		ClientAuth:             tls.RequireAnyClientCert,
 		InsecureSkipVerify:     true, //nolint:gosec // VerifyConnection below checks the key itself
 		SessionTicketsDisabled: true,
-		NextProtos:             []string{"h2"},
+		NextProtos:             []string{proto},
 		VerifyConnection: func(s tls.ConnectionState) error {
-			if len(s.PeerCertificates) == 0 {
+			k := peerKey(s)
+			if k == nil {
 				return ErrWrongKey
 			}
-			k, ok := s.PeerCertificates[0].PublicKey.(ed25519.PublicKey)
-			if !ok || !k.Equal(peer) {
-				return ErrWrongKey
+			if k.Equal(own.Public()) {
+				return errSameKey
 			}
-			return nil
+			return check(k)
 		},
 	}, nil
+}
+
+// peerKey returns the key that the other side proved to have, or nil.
+func peerKey(s tls.ConnectionState) ed25519.PublicKey {
+	if len(s.PeerCertificates) == 0 {
+		return nil
+	}
+	k, _ := s.PeerCertificates[0].PublicKey.(ed25519.PublicKey)
+	return k
 }
 
 // single is a listener with exactly one connection.
