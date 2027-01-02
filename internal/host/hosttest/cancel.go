@@ -20,7 +20,7 @@ func cancelledWrite(t *testing.T, k kit) {
 
 	for looks := 0; ; looks += 1 + looks/4 {
 		ctx := cancelAfter(t.Context(), looks)
-		err := k.host.WriteFile(ctx, k.target, file, []byte(data), 0o600)
+		err := k.host.WriteFile(ctx, k.target, file, []byte(data), 0o600, nil)
 		ctx.cancel()
 		if err == nil {
 			if looks == 0 {

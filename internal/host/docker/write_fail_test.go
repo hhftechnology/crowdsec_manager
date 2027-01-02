@@ -33,7 +33,7 @@ func failing(t *testing.T, command string, times int) (*engine, *box) {
 // The move fails: for example a file that is itself a mount can't be replaced.
 func TestWriteFileMoveFails(t *testing.T) {
 	e, b := failing(t, "mv", 1)
-	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600)
+	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil)
 	if _, ok := errors.AsType[*host.ExitError](err); !ok {
 		t.Fatalf("got %v", err)
 	}
@@ -50,7 +50,7 @@ func TestWriteFileCleansUpAgain(t *testing.T) {
 			}
 			return inner(p)
 		}
-		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err == nil {
 			t.Error("no error")
 		}
 		b.only(t, map[string]string{"/etc/f": "old"})
@@ -59,7 +59,7 @@ func TestWriteFileCleansUpAgain(t *testing.T) {
 
 func TestWriteFileNotDurable(t *testing.T) {
 	e, b := failing(t, "sync", 1)
-	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600)
+	err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil)
 	if !errors.Is(err, host.ErrNotDurable) {
 		t.Errorf("got %v", err)
 	}
@@ -81,7 +81,7 @@ func TestWriteFileSyncs(t *testing.T) {
 		}
 		return e.coreutils(p)
 	}
-	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err != nil {
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"sync file as 1000:1000", "mv /etc/f", "sync /etc"}; !slices.Equal(order, want) {
@@ -100,7 +100,7 @@ func TestWriteFileRootSyncs(t *testing.T) {
 		}
 		return e.coreutils(p)
 	}
-	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err != nil {
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err != nil {
 		t.Error(err)
 	}
 }
@@ -124,7 +124,7 @@ func TestWriteFileCleanUpHangs(t *testing.T) {
 			return e.coreutils(p)
 		}
 		start := time.Now()
-		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err == nil {
 			t.Error("no error")
 		}
 		if d := time.Since(start); d > 5100*time.Millisecond {
@@ -145,7 +145,7 @@ func TestWriteFileMkdirHangs(t *testing.T) {
 			}
 			return code
 		}
-		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600); err == nil {
+		if err := inMemory(t, e).WriteFile(t.Context(), "crowdsec", "/etc/f", []byte("new"), 0o600, nil); err == nil {
 			t.Error("no error")
 		}
 		if len(b.files) != 2 {
@@ -170,7 +170,7 @@ func TestWriteFileCancelled(t *testing.T) {
 			}
 			e.ServeHTTP(w, r)
 		}))
-		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600); !errors.Is(err, context.Canceled) {
+		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600, nil); !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}
 		<-time.After(time.Minute) // also later nothing may turn up
@@ -200,7 +200,7 @@ func TestWriteFileCancelledInCommand(t *testing.T) {
 					}
 					return e.coreutils(p)
 				}
-				err := inMemory(t, e).WriteFile(ctx, "crowdsec", "/data/f", []byte("new"), 0o600)
+				err := inMemory(t, e).WriteFile(ctx, "crowdsec", "/data/f", []byte("new"), 0o600, nil)
 				if !met || want == "new" && err != nil || want == "old" && !errors.Is(err, context.Canceled) {
 					t.Errorf("cancelled in %s: %v", command, err)
 				}
@@ -224,7 +224,7 @@ func TestWriteFileOwnerGetsHalf(t *testing.T) {
 		}
 		return e.coreutils(p)
 	}
-	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600); err == nil {
+	if err := serve(t, e).WriteFile(t.Context(), "crowdsec", "/data/f", []byte("new"), 0o600, nil); err == nil {
 		t.Error("no error")
 	}
 	b.only(t, map[string]string{"/data/f": "old"})
@@ -246,7 +246,7 @@ func TestWriteFileHangs(t *testing.T) {
 			e.ServeHTTP(w, r)
 		}))
 		start := time.Now()
-		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600); !errors.Is(err, context.Canceled) {
+		if err := c.WriteFile(ctx, "crowdsec", "/etc/f", []byte("new"), 0o600, nil); !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}
 		if d := time.Since(start); d > 15*time.Second {
@@ -264,11 +264,11 @@ func TestWriteFileHostileContainer(t *testing.T) {
 		c := inMemory(t, e)
 		start := time.Now()
 		bad := make(chan error)
-		go func() { bad <- c.WriteFile(t.Context(), "bad", "/etc/f", []byte("new"), 0o600) }()
+		go func() { bad <- c.WriteFile(t.Context(), "bad", "/etc/f", []byte("new"), 0o600, nil) }()
 		synctest.Wait()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
-		if err := c.WriteFile(ctx, "good", "/etc/f", []byte("new"), 0o600); err != nil {
+		if err := c.WriteFile(ctx, "good", "/etc/f", []byte("new"), 0o600, nil); err != nil {
 			t.Error(err)
 		}
 		if d := time.Since(start); d > time.Second {
@@ -293,7 +293,7 @@ func TestWriteFileAtTheSameTime(t *testing.T) {
 	done := make(chan error)
 	texts := []string{strings.Repeat("a", 100_000), strings.Repeat("b", 100_000)}
 	for _, text := range texts {
-		go func() { done <- c.WriteFile(t.Context(), "crowdsec", "/etc/f", []byte(text), 0o600) }()
+		go func() { done <- c.WriteFile(t.Context(), "crowdsec", "/etc/f", []byte(text), 0o600, nil) }()
 	}
 	for range texts {
 		if err := <-done; err != nil {

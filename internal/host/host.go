@@ -3,6 +3,7 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -33,7 +34,17 @@ type Host interface {
 	ReadFile(ctx context.Context, target, path string) ([]byte, error)
 	// WriteFile replaces the file whole or leaves the old one as it was. The errors are those of
 	// ReadFile, where ErrNotFound means the folder. After ErrNotDurable the new file is in place.
-	WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error
+	//
+	// seen is the SHA-256 of the content the caller last saw there. If the file now holds something
+	// else or is gone, nothing is written and the error is ErrChanged. The zero Sum says that there was
+	// no file, and nil writes without a look. The look comes right before the new file takes its
+	// place; each host says what can still happen in between.
+	//
+	// A mode without permission bits, such as 0, keeps those of the old file; a new file needs some.
+	// The bits setuid, setgid and sticky are never set, whether they come with mode or from the old
+	// file: they would give the rights of its owner to a text that the owner never saw. The system
+	// itself takes them away in the same way when somebody writes to a file.
+	WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode, seen *Sum) error
 	// Service does a and then says how the target is doing, so a restart that ended badly shows.
 	// A name the host does not accept is ErrNotAllowed. Then, and for an unknown action, nothing is run.
 	Service(ctx context.Context, target string, a Action) (Status, error)
@@ -41,6 +52,9 @@ type Host interface {
 	// the stream, also after its Read returned an error.
 	Logs(ctx context.Context, target string, since time.Time, follow bool) (io.ReadCloser, error)
 }
+
+// Sum is the SHA-256 of what a file holds. The zero Sum stands for a file that does not exist.
+type Sum [sha256.Size]byte
 
 // Target is one container or unit on one host.
 type Target struct {
@@ -53,11 +67,23 @@ func (t Target) Exec(ctx context.Context, argv []string, stdin io.Reader, stdout
 	return t.Host.Exec(ctx, t.Name, argv, stdin, stdout, stderr)
 }
 
+// ReadFile reads a file there.
+func (t Target) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	return t.Host.ReadFile(ctx, t.Name, path)
+}
+
+// WriteFile replaces a file there.
+func (t Target) WriteFile(ctx context.Context, path string, data []byte, mode fs.FileMode, seen *Sum) error {
+	return t.Host.WriteFile(ctx, t.Name, path, data, mode, seen)
+}
+
 // Errors a caller can react to. Read them with errors.Is.
 var (
 	ErrNotFound   = errors.New("not found")
 	ErrTooLarge   = errors.New("file is larger than 4 MB")
 	ErrNotAllowed = errors.New("not allowed")
+	// ErrChanged comes from WriteFile when the file is not as the caller last saw it. Nothing was written.
+	ErrChanged = errors.New("the file was changed meanwhile")
 	// ErrNotDurable comes from WriteFile when the new file is in place but may not survive a power cut.
 	ErrNotDurable = errors.New("written, but a power cut may undo it")
 )

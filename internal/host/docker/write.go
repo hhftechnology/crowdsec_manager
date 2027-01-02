@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -17,15 +19,21 @@ import (
 )
 
 // WriteFile replaces a file whole, or changes nothing and returns an error. The owner and group of
-// an existing file stay; a new file belongs to root. Only the permission bits of mode are used.
+// an existing file stay; a new file belongs to root.
 //
 // The new text goes beside the file first and is then moved over it. For that the container must run
-// and have mkdir, rmdir, touch, chgrp, chmod, tee, sync, mv -T, rm and stat. Without a sync that
-// takes a file, the error is host.ErrNotDurable. These are host.ErrNotAllowed: a file that is mounted
-// by itself, since nothing can be moved over a mount; a file right in a tmpfs, which Docker does not
-// see; a path through a link that belongs neither to root nor to the owner of the file; and a file of
-// a user other than root, if a third user can change its folder or one above it. A folder below a
-// tmpfs is host.ErrNotFound.
+// and have mkdir, rmdir, touch, chgrp, chmod, tee, sync, mv -T, rm and stat; ln is used if it is there.
+// Without a sync that takes a file, the error is host.ErrNotDurable. These are host.ErrNotAllowed: a
+// file that is mounted by itself, since nothing can be moved over a mount; a file right in a tmpfs,
+// which Docker does not see; a path through a link that belongs neither to root nor to the owner of
+// the file; and a file of a user other than root, if a third user can change its folder or one above
+// it. A folder below a tmpfs is host.ErrNotFound.
+//
+// With seen, the file is read again when the new text is ready beside it, and the next thing we ask
+// Docker for is the move. What somebody writes between the two, usually for some milliseconds, is
+// lost. A new file gets its name by ln -T instead, which fails if the name is taken, so there nothing
+// is lost. Where that fails for another reason, as on a file system without hard links, we look and
+// move too. Owner and mode are those the file had when we began.
 //
 // If Docker or the container hangs for more than 5 seconds during the move, the error does not say
 // which file is there: it can be the new one. If the container, Docker or this program stops in the
@@ -44,38 +52,28 @@ import (
 // take a group with the number of that user, and group 0, for theirs alone: many systems give each
 // user such a group, and images made for OpenShift share their folders with group 0. We do not look
 // who is in these groups, and do not see access lists (ACLs), which can let in more users.
-func (c *Client) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode) error {
-	if err := c.writeFile(ctx, target, path, data, mode); err != nil {
+func (c *Client) WriteFile(ctx context.Context, target, path string, data []byte, mode fs.FileMode, seen *host.Sum) error {
+	if err := c.writeFile(ctx, target, path, data, mode, seen); err != nil {
 		return fmt.Errorf("write %s in %s: %w", path, target, err)
 	}
 	return nil
 }
 
-func (c *Client) writeFile(ctx context.Context, target, p string, data []byte, mode fs.FileMode) error {
+func (c *Client) writeFile(ctx context.Context, target, p string, data []byte, mode fs.FileMode, seen *host.Sum) error {
 	if len(data) > maxFile {
 		return host.ErrTooLarge
 	}
-	b, err := c.find(ctx, target)
+	b, err := c.findRunning(ctx, target)
 	if err != nil {
 		return err
 	}
-	if !b.State.Running || b.State.Paused {
-		return errors.New("the container does not run")
-	}
-	head := &tar.Header{Typeflag: tar.TypeReg, Mode: int64(mode.Perm()), Size: int64(len(data)), ModTime: time.Now()}
 	to, err := c.follow(ctx, b, p)
-	switch {
-	case err == nil:
-		old, _, body, err := c.get(ctx, b, to.path)
-		if err != nil {
-			return err
-		}
-		_ = body.Close()
-		if old.Typeflag != tar.TypeReg {
-			return errors.New("not a file")
-		}
-		head.Uid, head.Gid = old.Uid, old.Gid
-	case !errors.Is(err, host.ErrNotFound) || to.path == "":
+	missing := errors.Is(err, host.ErrNotFound) && to.path != ""
+	if err != nil && !missing {
+		return err
+	}
+	head, err := c.newHead(ctx, b, to.path, mode, missing)
+	if err != nil {
 		return err
 	}
 	if err := to.allowed(head.Uid); err != nil {
@@ -84,18 +82,89 @@ func (c *Client) writeFile(ctx context.Context, target, p string, data []byte, m
 	if slices.ContainsFunc(b.Mounts, func(m Mount) bool { return m.Destination == to.path || m.Destination == path.Clean(p) }) {
 		return fmt.Errorf("%s is mounted as a single file, so it can't be replaced; mount its folder instead: %w", to.path, host.ErrNotAllowed)
 	}
-	w := &write{client: c, box: b, path: to.path, temp: to.path + ".csm-" + rand.Text(), owner: "0"}
+	// Most changes are old by now, and then nothing needs to appear in the folder.
+	if err := c.unchanged(ctx, b, to.path, seen); err != nil {
+		return err
+	}
+	if missing && mode.Perm() == 0 {
+		return errors.New("a new file needs a mode")
+	}
+	w := &write{client: c, box: b, seen: seen, path: to.path, temp: to.path + ".csm-" + rand.Text(), owner: "0"}
 	if head.Uid != 0 {
 		w.owner = fmt.Sprintf("%d:%d", head.Uid, head.Gid)
 	}
-	head.Name = path.Base(w.temp)
+	head.Name, head.Size = path.Base(w.temp), int64(len(data))
 	return w.run(ctx, head, data)
+}
+
+func (c *Client) findRunning(ctx context.Context, target string) (found, error) {
+	b, err := c.find(ctx, target)
+	if err == nil && (!b.State.Running || b.State.Paused) {
+		err = errors.New("the container does not run")
+	}
+	return b, err
+}
+
+// newHead describes the new file. Owner and group, and the mode if none is given, come from the old one.
+func (c *Client) newHead(ctx context.Context, b found, p string, mode fs.FileMode, missing bool) (*tar.Header, error) {
+	head := &tar.Header{Typeflag: tar.TypeReg, Mode: int64(mode.Perm()), ModTime: time.Now()}
+	if missing {
+		return head, nil
+	}
+	old, _, body, err := c.get(ctx, b, p)
+	if errors.Is(err, host.ErrNotFound) {
+		return nil, host.ErrChanged // it was there a moment ago
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = body.Close()
+	if old.Typeflag != tar.TypeReg {
+		return nil, errors.New("not a file")
+	}
+	head.Uid, head.Gid = old.Uid, old.Gid
+	if head.Mode == 0 {
+		head.Mode = old.Mode & int64(fs.ModePerm)
+	}
+	return head, nil
+}
+
+// unchanged returns host.ErrChanged if the file at p is not the one seen names.
+func (c *Client) unchanged(ctx context.Context, b found, p string, seen *host.Sum) error {
+	if seen == nil {
+		return nil
+	}
+	isNew := *seen == host.Sum{}
+	head, text, body, err := c.get(ctx, b, p)
+	if errors.Is(err, host.ErrNotFound) {
+		if isNew {
+			return nil
+		}
+		return host.ErrChanged
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	// A caller can't have seen more than ReadFile gives.
+	if isNew || head.Typeflag != tar.TypeReg || head.Size > maxFile {
+		return host.ErrChanged
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, text); err != nil {
+		return err
+	}
+	if host.Sum(sum.Sum(nil)) != *seen {
+		return host.ErrChanged
+	}
+	return nil
 }
 
 // write is one WriteFile on its way.
 type write struct {
 	client     *Client
 	box        found
+	seen       *host.Sum // what must still be there, if the caller said so
 	path, temp string
 	owner      string // of the file, for running commands
 	user       string // who works in the folder: root or the owner
@@ -123,15 +192,19 @@ func (w *write) run(ctx context.Context, head *tar.Header, data []byte) error {
 		notDurable = w.syncFile(late)
 		err = ctx.Err()
 	}
+	linked := false
 	if err == nil {
-		// -T: a folder that took the file's place must not swallow the new one.
-		err = w.refused("move the new file into place", w.command(late, w.user, "mv", "-T", "--", w.temp, w.path))
+		linked, err = w.intoPlace(ctx)
 	}
 	if err != nil && w.untouched {
 		return err
 	}
 	if err != nil {
 		return errors.Join(err, w.cleanUp(late))
+	}
+	if linked {
+		// The new file is there, so a folder that now refuses us is no reason to call this a failure.
+		notDurable = errors.Join(notDurable, w.cleanUp(late))
 	}
 	if notDurable == nil {
 		notDurable = w.command(late, w.user, "sync", "--", path.Dir(w.path))
@@ -140,6 +213,24 @@ func (w *write) run(ctx context.Context, head *tar.Header, data []byte) error {
 		return fmt.Errorf("%w: %w", host.ErrNotDurable, notDurable)
 	}
 	return nil
+}
+
+// intoPlace gives the new file its name, unless the old one changed. After a link the name beside it
+// is still there too.
+func (w *write) intoPlace(ctx context.Context) (linked bool, err error) {
+	late := context.WithoutCancel(ctx)
+	// -T: a folder that took the file's place must not swallow the new one.
+	if w.seen != nil && *w.seen == (host.Sum{}) {
+		err := w.command(late, w.user, "ln", "-T", "--", w.temp, w.path)
+		if _, failed := errors.AsType[*host.ExitError](err); !failed {
+			return err == nil, w.refused("give the new file its name", err)
+		}
+		// The code does not say whether the name is taken or there are no links here, so we look.
+	}
+	if err := w.client.unchanged(ctx, w.box, w.path, w.seen); err != nil {
+		return false, ended(ctx, err)
+	}
+	return false, w.refused("move the new file into place", w.command(late, w.user, "mv", "-T", "--", w.temp, w.path))
 }
 
 // syncFile puts the new text on the disk. Root without its special rights may not open a file of

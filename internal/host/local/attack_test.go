@@ -61,7 +61,7 @@ func TestFolderSwappedDuringWrite(t *testing.T) {
 		}
 		link(t, "protected", open)
 	}}
-	if err := newHost(t, root).WriteFile(ctx, "", open+"/config.yaml", []byte("new"), 0o600); err != nil {
+	if err := newHost(t, root).WriteFile(ctx, "", open+"/config.yaml", []byte("new"), 0o600, nil); err != nil {
 		t.Errorf("err = %v, want the write to end in the folder it began in", err)
 	}
 	if got := content(t, root+"/moved/config.yaml"); got != "new" {
@@ -142,7 +142,7 @@ func TestFolderSwapGivesNoFileAway(t *testing.T) {
 	before := owner(t, protected+"/config.yaml")
 	h := newHost(t, root)
 	attack(t, open, root+"/link", func() {
-		_ = h.WriteFile(t.Context(), "", open+"/config.yaml", []byte("new"), 0o600)
+		_ = h.WriteFile(t.Context(), "", open+"/config.yaml", []byte("new"), 0o600, nil)
 	})
 	if after := owner(t, protected+"/config.yaml"); after != before {
 		t.Errorf("the protected file now belongs to %d, it was %d", after, before)
@@ -165,7 +165,7 @@ func TestPipeInPlaceOfFolder(t *testing.T) {
 	}
 	h := newHost(t, root)
 	attack(t, open, root+"/fifo", func() {
-		_ = h.WriteFile(t.Context(), "", open+"/config.yaml", []byte("new"), 0o600)
+		_ = h.WriteFile(t.Context(), "", open+"/config.yaml", []byte("new"), 0o600, nil)
 		_, _ = h.ReadFile(t.Context(), "", open+"/config.yaml")
 	})
 }
@@ -185,7 +185,7 @@ func TestTemporaryFileIsGone(t *testing.T) {
 		}
 		cancel()
 	}}
-	err := newHost(t, root).WriteFile(ctx, "", open+"/config.yaml", []byte("new"), 0o600)
+	err := newHost(t, root).WriteFile(ctx, "", open+"/config.yaml", []byte("new"), 0o600, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -208,7 +208,7 @@ func TestDotsAfterALink(t *testing.T) {
 		if got, err := h.ReadFile(t.Context(), "", path); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("read %s = %q, %v, want ErrNotAllowed", path, got, err)
 		}
-		if err := h.WriteFile(t.Context(), "", path, []byte("new"), 0o600); !errors.Is(err, host.ErrNotAllowed) {
+		if err := h.WriteFile(t.Context(), "", path, []byte("new"), 0o600, nil); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("write %s: err = %v, want ErrNotAllowed", path, err)
 		}
 	}
@@ -229,7 +229,7 @@ func TestNestedRoots(t *testing.T) {
 		if got, err := h.ReadFile(t.Context(), "", inner+"/secret"); !errors.Is(err, host.ErrNotAllowed) {
 			t.Errorf("roots %q: read = %q, %v, want ErrNotAllowed", roots, got, err)
 		}
-		if err := h.WriteFile(t.Context(), "", top+"/file", nil, 0o600); err != nil {
+		if err := h.WriteFile(t.Context(), "", top+"/file", nil, 0o600, nil); err != nil {
 			t.Errorf("roots %q: the outer root: %v", roots, err)
 		}
 	}

@@ -24,3 +24,24 @@ func TestFolderNotSynced(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotDurable and its cause", err)
 	}
 }
+
+// A folder can't have a second name, just like a file on a file system without hard links.
+func TestPlaceWithoutLinks(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"/new", "/late"} {
+		if err := os.Mkdir(dir+name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if linked, err := intoPlace(root, "new", "name", new(host.Sum)); linked || err != nil {
+		t.Errorf("free name: linked %v, err = %v", linked, err)
+	}
+	if _, err := intoPlace(root, "late", "name", new(host.Sum)); !errors.Is(err, host.ErrChanged) {
+		t.Errorf("taken name: err = %v, want ErrChanged", err)
+	}
+}
