@@ -39,6 +39,8 @@ export function SignIn() {
         setProblem(noAnswer)
         return
       }
+      // The server took the password, so the session that ended before is behind us: calls may go out again.
+      session.reset()
       const me = await api.GET('/me')
       if (!me.data) {
         setProblem(noAnswer)
@@ -64,7 +66,7 @@ export function SignIn() {
         <Field label="Password" error={tried && !password ? 'Enter your password.' : undefined}>
           <Input name="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
-        <Button type="submit" appearance="primary" size="large" disabled={busy}>Sign in</Button>
+        <Button className="hit" type="submit" appearance="primary" size="large" disabled={busy}>Sign in</Button>
         <p className="text-content-subtle">Locked out? Run <code className="font-mono text-sm">crowdsec-manager reset-admin</code> on the server.</p>
       </form>
     </Frame>

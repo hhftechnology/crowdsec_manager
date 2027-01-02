@@ -22,6 +22,16 @@ test('signs in with name and password, and opens the overview', async () => {
   expect(location.history?.at(-1)).toBe('/all/home')
 })
 
+test('after a session ended, signing in again works without a reload', async () => {
+  const calls = serve({ 'POST /session': { status: 204 }, 'GET /me': me })
+  const { location } = renderAt(<SignIn />, { path: '/', person: null })
+  session.signedOut()
+  await fill('Maya', 'correct horse battery')
+  await waitFor(() => expect(session.get().state).toBe('signed-in'))
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /session', 'GET /me'])
+  expect(location.history?.at(-1)).toBe('/all/home')
+})
+
 test('a wrong name or password says so, without saying which', async () => {
   serve({ 'POST /session': { status: 401, body: { code: 'sign_in_failed', message: 'no' } } })
   renderAt(<SignIn />, { path: '/', person: null })
