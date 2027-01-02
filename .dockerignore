@@ -1,0 +1,16 @@
+# An allowlist: the build reads only what the program is made from. Everything else stays out,
+# test data, data folders and local files included. A new folder the program needs is added here.
+*
+!api
+!cmd
+!internal
+!go.mod
+!go.sum
+
+# Never, even inside the allowed folders: tests, their data, hidden files and databases.
+**/*_test.go
+**/testdata
+**/.*
+**/*.db
+**/*.db-wal
+**/*.db-shm
