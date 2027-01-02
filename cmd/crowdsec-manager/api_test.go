@@ -259,7 +259,7 @@ func serveAPI(t *testing.T, who httpapi.Who, want string, environ ...string) str
 			cancel()
 			t.Fatalf("stopped: %v: %s", err, seen.String())
 		case <-time.After(30 * time.Second):
-			go drain(logs, done) // so that the program can log while it stops
+			go func() { _ = drain(logs, done) }() // so that the program can log while it stops; the test fails anyway
 			cancel()
 			t.Fatalf("no %q after 30 s: %s", want, seen.String())
 		}
