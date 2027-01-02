@@ -1,3 +1,5 @@
+//go:build proxies
+
 package proxylab
 
 import (
