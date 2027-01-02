@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	path         = "helper/connect" // below the manager's address
+	connectPath  = "helper/connect" // below the manager's address
 	dialTimeout  = 30 * time.Second
 	maxRedirects = 3
 )
@@ -27,17 +27,42 @@ func Dial(ctx context.Context, manager *url.URL, name string) (net.Conn, error) 
 	return dial(ctx, manager, name, &tls.Config{MinVersion: tls.VersionTLS12})
 }
 
-func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (net.Conn, error) {
-	if (manager.Scheme != "http" && manager.Scheme != "https") || manager.Hostname() == "" || strings.Contains(manager.Path, "@") {
-		// Without the address: a password in a mistyped one can be anywhere, also in what looks like a folder.
-		return nil, errors.New("the address of the manager must look like https://name or http://name:8080")
+var errAddress = errors.New("the address of the manager must look like https://name or http://name:8080")
+
+// ParseAddress reads the address of a manager. Its error does not repeat what was typed: a password in a
+// mistyped address can be anywhere, also in what looks like a folder.
+func ParseAddress(s string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return nil, errAddress
 	}
-	if err := checkName(name); err != nil {
+	return u, checkAddress(u)
+}
+
+func checkAddress(u *url.URL) error {
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.Contains(u.Path, "@") {
+		return errAddress
+	}
+	return nil
+}
+
+func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (net.Conn, error) {
+	if err := CheckName(name); err != nil {
+		return nil, err
+	}
+	to := manager.JoinPath(connectPath)
+	to.RawQuery = url.Values{"name": {name}}.Encode()
+	return dialTo(ctx, manager, to, cfg)
+}
+
+// dialTo opens a WebSocket at to, which lies below the manager's address.
+func dialTo(ctx context.Context, manager, to *url.URL, cfg *tls.Config) (net.Conn, error) {
+	if err := checkAddress(manager); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	c, err := call(ctx, manager, name, cfg, http.ProxyFromEnvironment)
+	c, err := call(ctx, manager, to, cfg, http.ProxyFromEnvironment)
 	bad, ok := errors.AsType[x509.CertificateInvalidError](err)
 	if !ok || bad.Reason != x509.Expired || bad.Cert == nil {
 		return c, err
@@ -66,25 +91,23 @@ func dial(ctx context.Context, manager *url.URL, name string, cfg *tls.Config) (
 	}
 	cfg = cfg.Clone()
 	cfg.Time = func() time.Time { return bad.Cert.NotBefore }
-	return call(ctx, manager, name, cfg, proxy)
+	return call(ctx, manager, to, cfg, proxy)
 }
 
-func call(ctx context.Context, manager *url.URL, name string, cfg *tls.Config, proxy func(*http.Request) (*url.URL, error)) (net.Conn, error) {
-	u := manager.JoinPath(path)
-	u.RawQuery = url.Values{"name": {name}}.Encode()
+func call(ctx context.Context, manager, to *url.URL, cfg *tls.Config, proxy func(*http.Request) (*url.URL, error)) (net.Conn, error) {
 	var p http.Protocols
 	p.SetHTTP1(true) // WebSocket needs it
 	h := &http.Client{
 		Transport:     &http.Transport{Proxy: proxy, TLSClientConfig: cfg, Protocols: &p, DisableKeepAlives: true},
 		CheckRedirect: checkRedirect,
 	}
-	c, answer, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: h}) //nolint:bodyclose // the library says: never close it
+	c, answer, err := websocket.Dial(ctx, to.String(), &websocket.DialOptions{HTTPClient: h}) //nolint:bodyclose // the library says: never close it
 	if err == nil {
 		return newSocket(ctx, c), nil
 	}
 	shown := (&url.URL{Scheme: manager.Scheme, Host: manager.Host, Path: manager.Path}).String() // no login, no token
 	if answer != nil {
-		return nil, fmt.Errorf("no CrowdSec Manager answers at %s, only something that says %q", shown, answer.Status)
+		return nil, &RefusedError{Why: answer.Header.Get(refusedHeader), shown: shown, status: answer.Status}
 	}
 	if e, ok := errors.AsType[*url.Error](err); ok {
 		err = e.Err // without the address, which may hold a login

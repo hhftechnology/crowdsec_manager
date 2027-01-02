@@ -1,5 +1,6 @@
 // Package store keeps everything the manager remembers in one SQLite file, manager.db.
-// One program at a time uses a data folder: numbers of full answers are remembered in memory.
+// One server at a time uses a data folder, with Open: numbers of full answers are remembered in memory.
+// Short commands may use it meanwhile, with OpenExisting, as long as they store no bans.
 package store
 
 import (
@@ -21,6 +22,8 @@ import (
 var (
 	// ErrV2Data means the folder belongs to version 2. Nothing in it was touched.
 	ErrV2Data = errors.New("this folder holds data of version 2; give version 3 its own empty folder")
+	// ErrNoDatabase means the folder holds no database yet. Nothing was created.
+	ErrNoDatabase = errors.New("there is no database here yet; start the server once, and check CSM_DATA")
 	// ErrNoSite means there is no site with this number.
 	ErrNoSite = errors.New("no such site")
 	// ErrSlugTaken means another site already has this slug.
@@ -56,20 +59,8 @@ func Open(ctx context.Context, dir string) (*DB, error) {
 }
 
 func openWith(ctx context.Context, dir string, from fs.FS) (_ *DB, err error) {
-	steps, err := readMigrations(from)
+	db, steps, _, err := look(ctx, dir, from)
 	if err != nil {
-		return nil, err
-	}
-	dir, err = filepath.Abs(dir)
-	if err != nil {
-		return nil, fmt.Errorf("find the data folder: %w", err)
-	}
-	// Both refusals come before anything is created or changed.
-	if err := refuseV2(dir); err != nil {
-		return nil, err
-	}
-	db := &DB{dir: dir, path: filepath.Join(dir, "manager.db"), writers: map[int64]writerState{}}
-	if err := db.refuseNewer(ctx, len(steps)); err != nil {
 		return nil, err
 	}
 	if err := db.prepareFiles(); err != nil {
@@ -80,26 +71,74 @@ func openWith(ctx context.Context, dir string, from fs.FS) (_ *DB, err error) {
 			err = errors.Join(err, db.Close())
 		}
 	}()
+	if err := db.connect(ctx); err != nil {
+		return nil, err
+	}
+	if err := db.migrate(ctx, steps); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+// OpenExisting opens the database for a short command, also while the server uses it. It creates nothing,
+// changes no access rights and runs no migration: the running server may not understand what came out.
+func OpenExisting(ctx context.Context, dir string) (*DB, error) {
+	released, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	db, steps, reached, err := look(ctx, dir, released)
+	if err != nil {
+		return nil, err
+	}
+	if reached < 0 {
+		return nil, fmt.Errorf("%s: %w", db.dir, ErrNoDatabase)
+	}
+	if reached < len(steps) {
+		return nil, fmt.Errorf("%s is from an older version of this program: start the server once with this version, and it brings it up to date", db.path)
+	}
+	if err := db.connect(ctx); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return db, nil
+}
+
+// look finds out what is in the folder and refuses what this program must not touch. It creates and changes
+// nothing. reached is the version of the database, or -1 if there is none.
+func look(ctx context.Context, dir string, from fs.FS) (db *DB, steps []migration, reached int, err error) {
+	if steps, err = readMigrations(from); err != nil {
+		return nil, nil, 0, err
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
+		return nil, nil, 0, fmt.Errorf("find the data folder: %w", err)
+	}
+	if err = refuseV2(dir); err != nil {
+		return nil, nil, 0, err
+	}
+	db = &DB{dir: dir, path: filepath.Join(dir, "manager.db"), writers: map[int64]writerState{}}
+	reached, err = db.refuseNewer(ctx, len(steps))
+	return db, steps, reached, err
+}
+
+// connect opens the connections for reading and for writing. After an error, Close closes those that are open.
+func (db *DB) connect(ctx context.Context) (err error) {
 	settings := url.Values{"_foreign_keys": {"1"}, "_busy_timeout": {"5000"}, "_cache_size": {"-8192"}}
 	settings.Set("mode", "ro")
 	if db.read, err = connect(db.path, settings, 4); err != nil {
-		return nil, err
+		return err
 	}
 	db.read.SetConnMaxIdleTime(time.Minute) // each connection can hold 8 MB of cache
 	settings.Set("mode", "rw")
 	settings.Set("_journal_mode", "WAL")
 	settings.Set("_txlock", "immediate")
 	if db.write, err = connect(db.path, settings, 1); err != nil {
-		return nil, err
+		return err
 	}
 	// The driver has no setting for this. It stays, because the only writing connection is never replaced.
 	if _, err := db.write.ExecContext(ctx, fmt.Sprintf("PRAGMA journal_size_limit = %d", maxLogFile)); err != nil {
-		return nil, fmt.Errorf("open %s: %w", db.path, err)
+		return fmt.Errorf("open %s: %w", db.path, err)
 	}
-	if err := db.migrate(ctx, steps); err != nil {
-		return nil, err
-	}
-	return db, nil
+	return nil
 }
 
 // connect prepares connections to a file. The path is escaped, because SQLite reads it as an address.
@@ -116,7 +155,7 @@ func connect(path string, settings url.Values, most int) (*sql.DB, error) {
 
 func refuseV2(dir string) error {
 	for _, name := range []string{"settings.db", "history.db"} {
-		_, err := os.Lstat(filepath.Join(dir, name))
+		_, err := os.Lstat(filepath.Join(dir, name)) //nolint:gosec // G703: whoever starts the program names its data folder
 		if err == nil {
 			return fmt.Errorf("%s: %w", dir, ErrV2Data)
 		}

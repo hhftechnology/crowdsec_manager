@@ -38,11 +38,12 @@ func readMigrations(from fs.FS) ([]migration, error) {
 }
 
 // refuseNewer keeps an older program away from a database that it does not understand.
+// It returns the version of the database, or -1 if there is none.
 // It uses a connection of its own that cannot write. After a clean stop it leaves no file behind;
 // after a crash SQLite may create the -shm file again to read the -wal file.
-func (db *DB) refuseNewer(ctx context.Context, newest int) (err error) {
+func (db *DB) refuseNewer(ctx context.Context, newest int) (reached int, err error) {
 	if _, err := os.Stat(db.path); errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return -1, nil
 	}
 	settings := url.Values{"mode": {"ro"}, "_busy_timeout": {"5000"}}
 	if _, err := os.Stat(db.path + "-wal"); errors.Is(err, fs.ErrNotExist) {
@@ -50,17 +51,17 @@ func (db *DB) refuseNewer(ctx context.Context, newest int) (err error) {
 	}
 	conn, err := connect(db.path, settings, 1)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, conn.Close()) }()
-	reached, err := version(ctx, conn)
+	reached, err = version(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("read the version of %s: %w", db.path, err)
+		return 0, fmt.Errorf("read the version of %s: %w", db.path, err)
 	}
 	if reached > newest {
-		return fmt.Errorf("%s was written by a newer version of this program (database version %d, this program knows %d): use that version, or restore the backup made before the update", db.path, reached, newest)
+		return 0, fmt.Errorf("%s was written by a newer version of this program (database version %d, this program knows %d): use that version, or restore the backup made before the update", db.path, reached, newest)
 	}
-	return nil
+	return reached, nil
 }
 
 func version(ctx context.Context, from asker) (int, error) {

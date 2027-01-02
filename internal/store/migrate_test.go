@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,6 +24,35 @@ func withMore(t testing.TB, more map[string]string) fs.FS {
 	set := fstest.MapFS{"0001_start.sql": {Data: first}}
 	for name, text := range more {
 		set[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+	return set
+}
+
+// openFirst opens a database that only the first migration made.
+func openFirst(t testing.TB, dir string) *DB {
+	t.Helper()
+	db, err := openWith(t.Context(), dir, withMore(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// newer is every migration that this program has, plus one of a later version.
+func newer(t testing.TB) fs.FS {
+	t.Helper()
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := fstest.MapFS{fmt.Sprintf("%04d_more.sql", len(names)+1): {Data: []byte("CREATE TABLE extra (id INTEGER);")}}
+	for _, name := range names {
+		text, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set[filepath.Base(name)] = &fstest.MapFile{Data: text}
 	}
 	return set
 }
@@ -48,7 +78,7 @@ func checkVersion1(t *testing.T, file string) {
 
 func TestBrokenMigrationLeavesOldData(t *testing.T) {
 	dir := t.TempDir()
-	db := open(t, dir)
+	db := openFirst(t, dir)
 	site := addSite(t, db, "harbor")
 	put(t, db, site, true, ipBan(1, "192.0.2.1"))
 	if err := db.Close(); err != nil {
@@ -101,7 +131,7 @@ func TestNewFolderNeedsNoBackup(t *testing.T) {
 
 func TestNewerDatabaseIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	db, err := openWith(t.Context(), dir, withMore(t, map[string]string{"0002_more.sql": "CREATE TABLE extra (id INTEGER);"}))
+	db, err := openWith(t.Context(), dir, newer(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +154,7 @@ func TestNewerDatabaseIsRefused(t *testing.T) {
 // After a crash the version can still be in the -wal file only.
 func TestNewerDatabaseIsRefusedAfterACrash(t *testing.T) {
 	from, dir := t.TempDir(), t.TempDir()
-	db, err := openWith(t.Context(), from, withMore(t, map[string]string{"0002_more.sql": "CREATE TABLE extra (id INTEGER);"}))
+	db, err := openWith(t.Context(), from, newer(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +205,7 @@ ALTER TABLE site_new RENAME TO site;
 
 func TestRebuildingATableKeepsWhatBelongsToIt(t *testing.T) {
 	dir := t.TempDir()
-	db := open(t, dir)
+	db := openFirst(t, dir)
 	site := addSite(t, db, "harbor")
 	put(t, db, site, true, ipBan(1, "192.0.2.1"))
 	if err := db.Close(); err != nil {
@@ -204,7 +234,7 @@ func TestRebuildingATableKeepsWhatBelongsToIt(t *testing.T) {
 // SQLite keeps the highest number ever used outside the table, so rebuilding has to carry it over.
 func TestRebuildingSiteKeepsTheHighestNumber(t *testing.T) {
 	dir := t.TempDir()
-	db := open(t, dir)
+	db := openFirst(t, dir)
 	addSite(t, db, "harbor")
 	gone := addSite(t, db, "cabin")
 	if _, err := db.write.ExecContext(t.Context(), "DELETE FROM site WHERE id = ?", gone); err != nil {
@@ -225,25 +255,32 @@ func TestRebuildingSiteKeepsTheHighestNumber(t *testing.T) {
 
 // A later migration can only replace a CHECK that has a name.
 func TestEveryCheckHasAName(t *testing.T) {
-	text, err := migrations.ReadFile("migrations/0001_start.sql")
+	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, checks := "", 0
-	for line := range strings.Lines(string(text)) {
-		if rest, ok := strings.CutPrefix(line, "CREATE TABLE "); ok {
-			table, _, _ = strings.Cut(rest, " ")
+	checks := 0
+	for _, name := range names {
+		text, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(line, "CHECK (") {
-			continue
-		}
-		checks++
-		if want := "CONSTRAINT " + table + "_" + strings.Fields(line)[0] + " CHECK ("; !strings.Contains(line, want) {
-			t.Errorf("want %q in: %s", want, line)
+		table := ""
+		for line := range strings.Lines(string(text)) {
+			if rest, ok := strings.CutPrefix(line, "CREATE TABLE "); ok {
+				table, _, _ = strings.Cut(rest, " ")
+			}
+			if !strings.Contains(line, "CHECK (") {
+				continue
+			}
+			checks++
+			if want := "CONSTRAINT " + table + "_" + strings.Fields(line)[0] + " CHECK ("; !strings.Contains(line, want) {
+				t.Errorf("%s: want %q in: %s", name, want, line)
+			}
 		}
 	}
-	if checks != 9 {
-		t.Errorf("found %d checks, want 9", checks)
+	if checks != 11 {
+		t.Errorf("found %d checks, want 11", checks)
 	}
 }
 

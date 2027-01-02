@@ -22,8 +22,14 @@ var version string
 const usage = `usage: crowdsec-manager <command>
 
 Commands:
-  serve    run the server
-  version  say which build this is
+  serve                            run the server
+  helper code [name]               make a code that lets a helper on another machine pair with this manager
+  helper list                      show the helpers
+  helper remove <name or number>   forget a helper
+  version                          say which build this is
+
+On the other machine:
+  helper --server <address> --code <code>   pair this machine with the manager
 `
 
 func main() {
@@ -48,6 +54,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		info, _ := debug.ReadBuildInfo()
 		_, _ = fmt.Fprintln(stdout, describeVersion(version, info))
 		return 0
+	case command == "helper":
+		return helper(ctx, args[1:], environ, stdout, stderr)
 	case command != "" && command != "serve" && command != "version":
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", command)
 	}

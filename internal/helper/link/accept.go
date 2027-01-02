@@ -21,19 +21,24 @@ const (
 // If it fails, the caller already has the answer. The connection outlives r and lasts until it is closed.
 func Accept(w http.ResponseWriter, r *http.Request) (name string, c net.Conn, err error) {
 	name = r.URL.Query().Get("name")
-	if err := checkName(name); err != nil {
+	if err := CheckName(name); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return "", nil, err
 	}
-	ws, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return "", nil, fmt.Errorf("accept a helper: %w", err)
-	}
-	return name, newSocket(r.Context(), ws), nil
+	c, err = accept(w, r)
+	return name, c, err
 }
 
-// checkName refuses names that look empty or hide something. Whoever prints a name still has to escape it.
-func checkName(name string) error {
+func accept(w http.ResponseWriter, r *http.Request) (net.Conn, error) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return nil, fmt.Errorf("accept a helper: %w", err)
+	}
+	return newSocket(r.Context(), ws), nil
+}
+
+// CheckName refuses names that look empty or hide something. Whoever prints a name still has to escape it.
+func CheckName(name string) error {
 	if name == "" || len(name) > maxName || !utf8.ValidString(name) {
 		return errors.New("a helper needs a name of 1 to 64 bytes")
 	}
