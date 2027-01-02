@@ -541,3 +541,52 @@ func TestBlankNameCostsNoHash(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestAKnownBrowserGetsInWhileOthersLockTheName(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	withPerson(t, db, "maya", Admin)
+	withPerson(t, db, "ben", Viewer)
+	first, err := s.SignInWith(t.Context(), visitor(), "", "maya", goodPassword)
+	if err != nil || first.Session == "" || first.Device == "" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	bens, _ := s.SignInWith(t.Context(), other(), "", "ben", goodPassword)
+	for i := range 5 { // someone locks maya's name from addresses of their own
+		_, _ = s.SignIn(t.Context(), netAddr(100+i), "maya", "a wrong password")
+	}
+	if _, err := s.SignIn(t.Context(), visitor(), "maya", goodPassword); err == nil {
+		t.Fatal("a browser without the cookie got past the name's wait")
+	}
+	again, err := s.SignInWith(t.Context(), visitor(), first.Device, "maya", goodPassword)
+	if err != nil || again.Device != first.Device {
+		t.Fatalf("maya's own browser is kept out: %+v %v", again, err)
+	}
+	// The cookie of another person, or one made up, helps nobody.
+	for _, device := range []string{bens.Device, strings.Repeat("A", 43), "nonsense"} {
+		if _, err := s.SignInWith(t.Context(), visitor(), device, "maya", goodPassword); err == nil {
+			t.Fatalf("the cookie %q got past the name's wait", device)
+		}
+	}
+	// A known browser that guesses waits by itself.
+	for range 5 {
+		_, _ = s.SignInWith(t.Context(), other(), first.Device, "maya", "a wrong password")
+	}
+	if _, err := s.SignInWith(t.Context(), other(), first.Device, "maya", goodPassword); err == nil {
+		t.Fatal("five failures from a known browser didn't make it wait")
+	}
+}
+
+func TestDeviceCookie(t *testing.T) {
+	s := newService(t, openDB(t, t.TempDir()))
+	r := httptest.NewRequest("POST", "/api/v1/session", nil)
+	r.RemoteAddr = "203.0.113.5:4000"
+	c := s.DeviceCookie(r, "the-device")
+	if c.Name != "csm_device" || c.Path != "/api/v1/session" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 365*24*3600 {
+		t.Fatalf("%+v", c)
+	}
+	r.AddCookie(c)
+	if got := s.Device(r); got != "the-device" {
+		t.Fatalf("%q", got)
+	}
+}

@@ -25,6 +25,7 @@ type Limiter struct {
 	most      int
 	byAddress map[string]*record
 	byName    map[string]*record
+	byDevice  map[string]*record
 	swept     map[*map[string]*record]time.Time // when each map was last tidied
 	// The addresses and names of the tries being checked. They are apart from the records, so a try
 	// that counts nothing leaves nothing behind. There are as many as tries run at once.
@@ -46,36 +47,57 @@ const (
 
 // NewLimiter keeps at most most addresses and most names.
 func NewLimiter(most int) *Limiter {
-	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}, swept: map[*map[string]*record]time.Time{}, running: map[string]bool{}}
+	return &Limiter{most: most, byAddress: map[string]*record{}, byName: map[string]*record{}, byDevice: map[string]*record{}, swept: map[*map[string]*record]time.Time{}, running: map[string]bool{}}
 }
 
 // Begin starts a try. Only one try at a time runs per address and per name, so guesses sent at once
 // can't all pass before the first failure is counted: the others wait a second. When wait is 0, the
 // caller must call done once with the outcome.
-func (l *Limiter) Begin(now time.Time, address netip.Addr, name string) (done func(outcome int), wait time.Duration) {
+//
+// device names a browser that signed in as this name before, or is empty. Such a browser is held only
+// by its own record, as OWASP advises, so nobody can keep a person out by guessing at their name.
+func (l *Limiter) Begin(now time.Time, address netip.Addr, name, device string) (done func(outcome int), wait time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if wait := l.wait(now, address, name); wait > 0 {
+	slots := []slot{{&l.byAddress, "a", addressKey(address)}, {&l.byName, "n", nameKey(name)}}
+	if device != "" {
+		slots = []slot{{&l.byDevice, "d", device}}
+	}
+	for _, s := range slots {
+		if r := (*s.in)[s.key]; r != nil && r.until.After(now) {
+			wait = max(wait, r.until.Sub(now))
+		}
+	}
+	if wait > 0 {
 		return nil, wait
 	}
-	a, n := addressKey(address), nameKey(name)
-	if l.running["a"+a] || l.running["n"+n] {
-		return nil, time.Second
+	for _, s := range slots {
+		if l.running[s.kind+s.key] {
+			return nil, time.Second
+		}
 	}
-	l.running["a"+a], l.running["n"+n] = true, true
+	for _, s := range slots {
+		l.running[s.kind+s.key] = true
+	}
 	return func(outcome int) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		delete(l.running, "a"+a)
-		delete(l.running, "n"+n)
-		switch outcome {
-		case tryFailed:
-			l.fail(now, &l.byAddress, a)
-			l.fail(now, &l.byName, n)
-		case tryOK:
-			delete(l.byName, n)
+		for _, s := range slots {
+			delete(l.running, s.kind+s.key)
+			switch {
+			case outcome == tryFailed:
+				l.fail(now, s.in, s.key)
+			case outcome == tryOK && s.kind != "a":
+				delete(*s.in, s.key)
+			}
 		}
 	}, 0
+}
+
+// slot is one record that a try counts against.
+type slot struct {
+	in        *map[string]*record
+	kind, key string
 }
 
 // Wait returns how long address and name must wait before the next try; 0 means now.

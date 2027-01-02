@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,12 +53,14 @@ func (e *WaitError) Error() string {
 }
 
 const (
-	cookieName  = "csm_session"
-	tokenPrefix = "csm_"
-	idle        = 7 * 24 * time.Hour  // a session ends after this without use
-	lifetime    = 30 * 24 * time.Hour // and after this in all
-	secretSize  = 32
-	mostTracked = 10_000 // addresses and names the slow-down remembers
+	cookieName   = "csm_session"
+	deviceCookie = "csm_device"
+	deviceLife   = 365 * 24 * time.Hour // a browser is known this long after it signed in
+	tokenPrefix  = "csm_"
+	idle         = 7 * 24 * time.Hour  // a session ends after this without use
+	lifetime     = 30 * 24 * time.Hour // and after this in all
+	secretSize   = 32
+	mostTracked  = 10_000 // addresses and names the slow-down remembers
 )
 
 // Service answers who is calling, and signs people in and out.
@@ -81,53 +84,136 @@ func New(db *store.DB, log *slog.Logger, trusted []netip.Prefix) (*Service, erro
 // Visitor returns the address that the slow-down counts for r.
 func (s *Service) Visitor(r *http.Request) netip.Addr { return VisitorAddress(r, s.trusted) }
 
-// SignIn checks a name and a password and returns a new session. Every answer but a wait costs one
-// hash, except for a name or password longer than anyone types.
+// SignedIn is what a right name and password give: a new session, and the browser's device cookie.
+type SignedIn struct{ Session, Device string }
+
+// SignIn checks a name and a password and returns a new session, for a caller without a device cookie.
 func (s *Service) SignIn(ctx context.Context, visitor netip.Addr, name, password string) (string, error) {
+	in, err := s.SignInWith(ctx, visitor, "", name, password)
+	return in.Session, err
+}
+
+// SignInWith checks a name and a password and returns a new session. device is the browser's device
+// cookie, or empty: a browser that signed in as this person before is held only by its own slow-down, so
+// nobody can keep a person out by guessing at their name. Every answer but a wait costs one hash, except
+// for a name or password longer than anyone types.
+func (s *Service) SignInWith(ctx context.Context, visitor netip.Addr, device, name, password string) (SignedIn, error) {
 	now := time.Now()
 	name = strings.TrimSpace(name)
 	if name == "" || tooLong(name) || len(password) > mostPassword {
-		// Refused before the slow-down looks at the name: such tries cost no hash, so they must not
-		// be able to fill it and push out the names that wait. They count against the address.
-		// Setup never stores a blank name, so it needs no hash either.
-		if wait := s.limit.waitAddress(now, visitor); wait > 0 {
-			return "", &WaitError{Wait: wait}
-		}
-		s.limit.failAddress(now, visitor)
-		s.log.InfoContext(ctx, "A sign-in failed", "address", visitor)
-		return "", ErrSignInFailed
+		return SignedIn{}, s.refuseAtOnce(ctx, now, visitor)
 	}
-	done, wait := s.limit.Begin(now, visitor, name)
+	p, hashed, err := s.db.PersonByName(ctx, name)
+	if err != nil && !errors.Is(err, store.ErrNoPerson) {
+		return SignedIn{}, err
+	}
+	known := err == nil && hashed != ""
+	deviceKey := s.knownDevice(ctx, device, p.ID, now)
+	done, wait := s.limit.Begin(now, visitor, name, deviceKey)
 	if wait > 0 {
-		return "", &WaitError{Wait: wait}
+		return SignedIn{}, &WaitError{Wait: wait}
 	}
 	outcome := tryFailed
 	defer func() { done(outcome) }()
-	p, hashed, err := s.db.PersonByName(ctx, name)
-	if err != nil && !errors.Is(err, store.ErrNoPerson) {
-		outcome = tryUnknown
-		return "", err
-	}
-	known := err == nil && hashed != ""
 	if !known {
 		hashed = s.dummy
 	}
 	ok, err := check(ctx, hashed, password)
 	if err != nil {
 		outcome = tryUnknown
-		return "", err
+		return SignedIn{}, err
 	}
 	if !ok || !known {
 		s.log.InfoContext(ctx, "A sign-in failed", "address", visitor)
-		return "", ErrSignInFailed
+		return SignedIn{}, ErrSignInFailed
 	}
 	outcome = tryOK
 	signedIn := person(p)
 	signedIn.checked = hashed
+	if deviceKey == "" {
+		device = ""
+	}
+	return s.finish(ctx, signedIn, device, now)
+}
+
+// refuseAtOnce answers a try whose name or password no one types. It is refused before the slow-down
+// looks at the name: such tries cost no hash, so they must not be able to fill it and push out the
+// names that wait. They count against the address. Setup never stores a blank name.
+func (s *Service) refuseAtOnce(ctx context.Context, now time.Time, visitor netip.Addr) error {
+	if wait := s.limit.waitAddress(now, visitor); wait > 0 {
+		return &WaitError{Wait: wait}
+	}
+	s.limit.failAddress(now, visitor)
+	s.log.InfoContext(ctx, "A sign-in failed", "address", visitor)
+	return ErrSignInFailed
+}
+
+// finish starts the session of someone who signed in, and notes the browser when device is "".
+func (s *Service) finish(ctx context.Context, p Person, device string, now time.Time) (SignedIn, error) {
 	if err := s.db.DeleteOldSessions(ctx, now.Add(-idle), now.Add(-lifetime)); err != nil {
 		s.log.WarnContext(ctx, "Ended sessions could not be deleted", "err", err)
 	}
-	return s.Start(ctx, signedIn)
+	session, err := s.Start(ctx, p)
+	if err != nil {
+		return SignedIn{}, err
+	}
+	if device == "" {
+		device = s.newDevice(ctx, p.ID, now)
+	}
+	return SignedIn{Session: session, Device: device}, nil
+}
+
+// knownDevice returns the slow-down's key for device when it is a browser on which person signed in
+// within a year, and else "". It looks the cookie up whether or not the person exists, so the time it
+// takes tells nothing about the name.
+func (s *Service) knownDevice(ctx context.Context, device string, person int64, now time.Time) string {
+	raw, ok := decode(device)
+	if !ok {
+		return ""
+	}
+	hash := hashOf(raw)
+	who, err := s.db.DeviceOf(ctx, hash, now.Add(-deviceLife))
+	if err != nil {
+		if !errors.Is(err, store.ErrNoDevice) {
+			s.log.WarnContext(ctx, "A browser could not be looked up", "err", err)
+		}
+		return ""
+	}
+	if person == 0 || who != person {
+		return ""
+	}
+	return hex.EncodeToString(hash)
+}
+
+// newDevice notes a new browser of person and returns its cookie, or "" when that fails: the sign-in
+// itself worked, and the browser is then only as trusted as any other.
+func (s *Service) newDevice(ctx context.Context, person int64, now time.Time) string {
+	raw := make([]byte, secretSize)
+	if _, err := rand.Read(raw); err != nil {
+		s.log.WarnContext(ctx, "A browser could not be noted", "err", err)
+		return ""
+	}
+	if err := s.db.AddDevice(ctx, hashOf(raw), person, now); err != nil {
+		s.log.WarnContext(ctx, "A browser could not be noted", "err", err)
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// Device returns the device cookie that r carries, or "".
+func (s *Service) Device(r *http.Request) string {
+	c, err := r.Cookie(deviceCookie)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+// DeviceCookie carries the mark of a browser that signed in. It goes only to sign-in, and lasts a year.
+func (s *Service) DeviceCookie(r *http.Request, device string) *http.Cookie {
+	//nolint:gosec // G124: Secure is left out only over plain HTTP from a private address, as for the session
+	return &http.Cookie{Name: deviceCookie, Value: device, Path: "/api/v1/session", MaxAge: int(deviceLife / time.Second),
+		HttpOnly: true, Secure: secure(r, s.trusted), SameSite: http.SameSiteStrictMode}
 }
 
 // Start makes a new session for someone who just proved who they are, as SignIn and Setup.Use return

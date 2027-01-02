@@ -150,21 +150,21 @@ func TestFullLimiterKeepsWhoWaits(t *testing.T) {
 
 func TestOneTryAtATime(t *testing.T) {
 	l := NewLimiter(100)
-	done, wait := l.Begin(t0(), visitor(), "maya")
+	done, wait := l.Begin(t0(), visitor(), "maya", "")
 	if wait != 0 {
 		t.Fatalf("first try waits %v", wait)
 	}
-	if _, w := l.Begin(t0(), visitor(), "ben"); w == 0 {
+	if _, w := l.Begin(t0(), visitor(), "ben", ""); w == 0 {
 		t.Fatal("a second try from the same address ran at the same time")
 	}
-	if _, w := l.Begin(t0(), other(), "MAYA"); w == 0 {
+	if _, w := l.Begin(t0(), other(), "MAYA", ""); w == 0 {
 		t.Fatal("a second try for the same name ran at the same time")
 	}
-	if _, w := l.Begin(t0(), other(), "ben"); w != 0 {
+	if _, w := l.Begin(t0(), other(), "ben", ""); w != 0 {
 		t.Fatalf("another visitor with another name waits %v", w)
 	}
 	done(tryFailed)
-	again, w := l.Begin(t0(), visitor(), "maya")
+	again, w := l.Begin(t0(), visitor(), "maya", "")
 	if w != 0 {
 		t.Fatalf("after the first try ended: %v", w)
 	}
@@ -212,18 +212,18 @@ func TestRefusedTriesDontWipeFailures(t *testing.T) {
 		l.failBoth(now, visitor(), "admin")
 	}
 	attacker := netip.MustParseAddr("192.0.2.200")
-	hold, wait := l.Begin(now, attacker, "held open")
+	hold, wait := l.Begin(now, attacker, "held open", "")
 	if wait != 0 {
 		t.Fatal(wait)
 	}
 	for i := range 1000 { // each refused: a try from this address is running
-		if _, w := l.Begin(now, attacker, fmt.Sprint("new", i)); w == 0 {
+		if _, w := l.Begin(now, attacker, fmt.Sprint("new", i), ""); w == 0 {
 			t.Fatal("a second try from one address ran")
 		}
 	}
 	hold(tryUnknown)
 	for i := range 1000 { // tries that count neither way
-		if done, w := l.Begin(now, netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}), fmt.Sprint("other", i)); w == 0 {
+		if done, w := l.Begin(now, netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}), fmt.Sprint("other", i), ""); w == 0 {
 			done(tryUnknown)
 		}
 	}
@@ -245,5 +245,31 @@ func TestFullLimiterDropsTheFewestFailures(t *testing.T) {
 	l.failBoth(now, visitor(), "owner")
 	if w := l.Wait(now, other(), "owner"); w != time.Minute {
 		t.Fatalf("four failures were pushed out by names with one: wait %v", w)
+	}
+}
+
+func TestAKnownBrowserHasItsOwnLimit(t *testing.T) {
+	l := NewLimiter(100)
+	for i := range 5 { // someone else locks the name and guesses from many addresses
+		l.failBoth(t0(), netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), "maya")
+	}
+	if _, w := l.Begin(t0(), visitor(), "maya", ""); w == 0 {
+		t.Fatal("an unknown browser isn't held by the name's wait")
+	}
+	done, w := l.Begin(t0(), visitor(), "maya", "browser-1")
+	if w != 0 {
+		t.Fatalf("a browser that signed in as maya before waits %v", w)
+	}
+	done(tryFailed)
+	for range 4 {
+		if done, w := l.Begin(t0(), visitor(), "maya", "browser-1"); w == 0 {
+			done(tryFailed)
+		}
+	}
+	if _, w := l.Begin(t0(), visitor(), "maya", "browser-1"); w != time.Minute {
+		t.Fatalf("five failures from a known browser wait %v", w)
+	}
+	if _, w := l.Begin(t0(), other(), "maya", "browser-2"); w != 0 {
+		t.Fatalf("another known browser waits for the first one: %v", w)
 	}
 }

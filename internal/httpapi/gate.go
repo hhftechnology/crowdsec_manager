@@ -169,7 +169,7 @@ func (g gate) allow(need Role) http.Handler {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		// The generated handlers see only a context. Sign-in needs the address and the cookie.
-		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, r))
+		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, exchange{r, w}))
 		g.next.ServeHTTP(w, r)
 	})
 }
@@ -297,10 +297,25 @@ type personKey struct{}
 
 type requestKey struct{}
 
+// exchange is the request that the gate let through, and where its answer goes.
+type exchange struct {
+	r *http.Request
+	w http.ResponseWriter
+}
+
 // requestFrom is the request that the gate let through.
 func requestFrom(ctx context.Context) (*http.Request, bool) {
-	r, ok := ctx.Value(requestKey{}).(*http.Request)
-	return r, ok
+	e, ok := ctx.Value(requestKey{}).(exchange)
+	return e.r, ok
+}
+
+// setCookie adds a cookie to the answer. The generated code can set only one Set-Cookie header.
+func setCookie(ctx context.Context, c *http.Cookie) bool {
+	e, ok := ctx.Value(requestKey{}).(exchange)
+	if ok {
+		http.SetCookie(e.w, c)
+	}
+	return ok
 }
 
 // PersonFrom is who asked, for the handlers. false on routes that need no sign-in.

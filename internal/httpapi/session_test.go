@@ -352,3 +352,47 @@ func TestTokensOfOthersRoles(t *testing.T) {
 	kept.want(kept.do("GET", "/tokens", nil), 403, `"role"`)
 	kept.want(kept.do("GET", "/me", nil), 200, `"role":"viewer"`)
 }
+
+func TestMyBrowserGetsInWhileSomeoneLocksMyName(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	a := b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password})
+	b.want(a, 201, "")
+	b.want(b.do("DELETE", "/session", nil), 204, "")
+	a = b.do("POST", "/session", login{Name: "maya", Password: password})
+	b.want(a, 204, "")
+	var device string
+	for _, c := range a.header.Values("Set-Cookie") {
+		if strings.HasPrefix(c, "csm_device=") {
+			device = c
+		}
+	}
+	for _, part := range []string{"HttpOnly", "SameSite=Strict", "Path=/api/v1/session", "Max-Age=31536000"} {
+		if !strings.Contains(device, part) {
+			t.Fatalf("the device cookie %q lacks %s", device, part)
+		}
+	}
+	if !strings.Contains(strings.Join(a.header.Values("Set-Cookie"), "\n"), "csm_session=") {
+		t.Fatalf("no session cookie beside the device cookie: %v", a.header.Values("Set-Cookie"))
+	}
+	b.want(b.do("DELETE", "/session", nil), 204, "")
+
+	guesser := m.browser()
+	for range 5 {
+		guesser.do("POST", "/session", login{Name: "maya", Password: "not the password"})
+	}
+	guesser.want(guesser.do("POST", "/session", login{Name: "maya", Password: password}), 429, `"too_many_tries"`)
+	b.want(b.do("POST", "/session", login{Name: "maya", Password: password}), 204, "")
+	b.want(b.do("GET", "/me", nil), 200, `"maya"`)
+}
+
+func TestResetKeepsTheNameOverHTTP(t *testing.T) {
+	m := newManager(t)
+	b := m.browser()
+	b.want(b.do("POST", "/setup", login{Code: m.code, Name: "maya", Password: password}), 201, "")
+	code, _, _ := auth.ResetAdmin(t.Context(), m.db, "")
+	b.want(b.do("POST", "/setup", map[string]string{"code": code, "password": "the new password"}), 201, `{"name":"maya","role":"admin"}`)
+	fresh := newManager(t)
+	f := fresh.browser()
+	f.want(f.do("POST", "/setup", map[string]string{"code": fresh.code, "password": password}), 422, `"invalid"`)
+}

@@ -21,8 +21,8 @@ var (
 	ErrSetupCode = errors.New("this code is not the one the server printed; look in its log, or run reset-admin")
 	// ErrSetupDone means an admin exists and no reset code waits.
 	ErrSetupDone = errors.New("an admin exists already; sign in, or run reset-admin on the server")
-	// ErrNoName means the name is empty.
-	ErrNoName = errors.New("give a name")
+	// ErrNoName means the first admin is being made, and the name is empty.
+	ErrNoName = errors.New("give a name for the first admin")
 	// ErrLongName means the name has more than 100 characters.
 	ErrLongName = errors.New("a name can have at most 100 characters")
 )
@@ -58,13 +58,11 @@ func NewSetup(ctx context.Context, db *store.DB, log *slog.Logger) (*Setup, erro
 }
 
 // Use makes the admin with a code. The code is the one in the log, or one from reset-admin, which
-// sets a new password for that admin. Written by hand, capitals and dashes don't matter.
+// sets a new password for that admin. An admin who is there keeps their name, so name is needed only
+// when the first admin is made. Written by hand, capitals and dashes don't matter.
 func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, error) {
 	name = strings.TrimSpace(name)
-	switch {
-	case name == "":
-		return Person{}, ErrNoName
-	case tooLong(name):
+	if tooLong(name) {
 		return Person{}, ErrLongName
 	}
 	if err := checkPassword(password); err != nil {
@@ -92,6 +90,8 @@ func (s *Setup) Use(ctx context.Context, code, name, password string) (Person, e
 		return Person{}, ErrSetupDone
 	case errors.Is(err, store.ErrNoAdminCode):
 		return Person{}, ErrSetupCode // it ended while the password was hashed
+	case errors.Is(err, store.ErrNeedName):
+		return Person{}, ErrNoName
 	case err != nil:
 		return Person{}, err
 	}

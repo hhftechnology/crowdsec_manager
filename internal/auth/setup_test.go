@@ -215,3 +215,21 @@ func TestSetupIsNeeded(t *testing.T) {
 		t.Fatal("not needed while a reset code waits")
 	}
 }
+
+func TestResetKeepsTheAdminsName(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s, code := newSetup(t, db)
+	if _, err := s.Use(t.Context(), code, "maya", goodPassword); err != nil {
+		t.Fatal(err)
+	}
+	withPerson(t, db, "ben", Viewer)
+	reset, _, _ := ResetAdmin(t.Context(), db, "")
+	p, err := s.Use(t.Context(), reset, "ben", "the new password")
+	if err != nil || p.Name != "maya" || p.Role != Admin {
+		t.Fatalf("a reset renamed the admin, or took ben's name: %+v %v", p, err)
+	}
+	again, _, _ := ResetAdmin(t.Context(), db, "")
+	if p, err := s.Use(t.Context(), again, "", "the new password"); err != nil || p.Name != "maya" {
+		t.Fatalf("a reset without a name: %+v %v", p, err)
+	}
+}

@@ -53,10 +53,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [code, name, password]
+              required: [code, password]
               properties:
                 code: { type: string, description: The setup code that the server wrote to its log. }
-                name: { type: string, minLength: 1 }
+                name: { type: string, maxLength: 100, description: 'Needed to make the first admin. After reset-admin the admin keeps their name, and this is ignored.' }
                 password: { type: string, minLength: 12, writeOnly: true, description: 12 characters or more. No other rule. }
       responses:
         '201':
@@ -84,11 +84,11 @@ paths:
                 password: { type: string, writeOnly: true }
       responses:
         '204':
-          description: Signed in.
+          description: 'Signed in. Two cookies: the session, and csm_device, which marks this browser for a year (Path=/api/v1/session). A browser with it is not held by a slow-down that others caused for the same name.'
           headers: { Set-Cookie: { $ref: '#/components/headers/SessionCookie' } }
         '401': { description: 'sign_in_failed: the name or the password is wrong.', content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } } }
         '429':
-          description: 'Too many failures from this address or for this name. Also a right password is refused until then.'
+          description: 'Too many failures from this address or for this name, or from this browser when it carries csm_device. Also a right password is refused until then.'
           headers: { Retry-After: { description: Seconds to wait., schema: { type: integer } } }
           content: { application/json: { schema: { $ref: '#/components/schemas/Problem' } } }
         default: { $ref: '#/components/responses/Problem' }

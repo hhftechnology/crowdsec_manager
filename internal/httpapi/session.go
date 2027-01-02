@@ -64,7 +64,7 @@ func (a *Accounts) SetUp(ctx context.Context, req v1.SetUpRequestObject) (v1.Set
 	if !ok || req.Body == nil {
 		return nil, Fail(http.StatusBadRequest, unreadable)
 	}
-	p, err := a.Setup.Use(ctx, req.Body.Code, req.Body.Name, text(req.Body.Password))
+	p, err := a.Setup.Use(ctx, req.Body.Code, text(req.Body.Name), text(req.Body.Password))
 	if err != nil {
 		return nil, accountError(err)
 	}
@@ -85,7 +85,7 @@ func (a *Accounts) SignIn(ctx context.Context, req v1.SignInRequestObject) (v1.S
 	if !ok || req.Body == nil {
 		return nil, Fail(http.StatusBadRequest, unreadable)
 	}
-	id, err := a.Auth.SignIn(ctx, a.Auth.Visitor(r), req.Body.Name, text(req.Body.Password))
+	in, err := a.Auth.SignInWith(ctx, a.Auth.Visitor(r), a.Auth.Device(r), req.Body.Name, text(req.Body.Password))
 	if w, ok := errors.AsType[*auth.WaitError](err); ok {
 		seconds := int(math.Ceil(w.Wait.Seconds()))
 		return v1.SignIn429JSONResponse{Body: problem(tooManyTries), Headers: v1.SignIn429ResponseHeaders{RetryAfter: &seconds}}, nil
@@ -93,8 +93,12 @@ func (a *Accounts) SignIn(ctx context.Context, req v1.SignInRequestObject) (v1.S
 	if err != nil {
 		return nil, accountError(err)
 	}
-	cookie := a.Auth.Cookie(r, id).String()
-	return v1.SignIn204Response{Headers: v1.SignIn204ResponseHeaders{SetCookie: &cookie}}, nil
+	// Both cookies go in their own headers; the generated answer would replace one with the other.
+	setCookie(ctx, a.Auth.Cookie(r, in.Session))
+	if in.Device != "" {
+		setCookie(ctx, a.Auth.DeviceCookie(r, in.Device))
+	}
+	return v1.SignIn204Response{}, nil
 }
 
 // SignOut ends the session of this browser.
