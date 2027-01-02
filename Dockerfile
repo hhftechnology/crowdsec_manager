@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # CrowdSec Manager: one static program in an image with nothing else in it.
 #
 # SQLite needs cgo, so the program is built with the C compiler of the Go image and linked statically.

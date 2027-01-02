@@ -35,6 +35,7 @@ const (
 	v2Sentence = "this folder holds data of version 2; give version 3 its own empty folder"
 )
 
+//nolint:gochecknoglobals // set once by TestMain, read by every test
 var (
 	root    string // the repository
 	program string // the static program for this machine
@@ -57,9 +58,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	commit = strings.TrimSpace(string(out))
-	make := exec.Command("make", "-C", root, "-f", "checks.mk", "image", "binaries", "VERSION=3.0.0-test", "REVISION="+commit)
-	make.Stdout, make.Stderr = os.Stderr, os.Stderr
-	if err := make.Run(); err != nil {
+	build := exec.Command("make", "-C", root, "-f", "checks.mk", "image", "binaries", "VERSION=3.0.0-test", "REVISION="+commit)
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "make image binaries:", err)
 		os.Exit(1)
 	}
@@ -68,7 +69,7 @@ func TestMain(m *testing.M) {
 
 func TestImageAnswersHealth(t *testing.T) {
 	name := start(t, nil)
-	waitLog(t, name, "msg=listening", 10*time.Second)
+	waitLog(t, name, "msg=listening")
 	deadline := time.Now().Add(20 * time.Second)
 	for inspect(t, name, "{{.State.Health.Status}}") != "healthy" {
 		if time.Now().After(deadline) {
@@ -90,7 +91,7 @@ func TestImageSaysItsVersion(t *testing.T) {
 
 func TestImageHasNoShell(t *testing.T) {
 	name := start(t, nil)
-	waitLog(t, name, "msg=listening", 10*time.Second)
+	waitLog(t, name, "msg=listening")
 	out, err := docker("exec", name, "sh", "-c", "true")
 	if err == nil || !strings.Contains(out, "executable file not found") {
 		t.Fatalf("sh ran or failed another way: %v: %s", err, out)
@@ -99,7 +100,7 @@ func TestImageHasNoShell(t *testing.T) {
 
 func TestImageRunsAsRootWithoutPUIDAndSaysSo(t *testing.T) {
 	name := start(t, nil)
-	waitLog(t, name, "set PUID and PGID to run as your own user", 10*time.Second)
+	waitLog(t, name, "set PUID and PGID to run as your own user")
 	for _, status := range threads(t, name) {
 		if !strings.Contains(status, "Uid:\t0\t0\t0\t0") {
 			t.Fatalf("a thread is not root:\n%s", status)
@@ -110,7 +111,7 @@ func TestImageRunsAsRootWithoutPUIDAndSaysSo(t *testing.T) {
 func TestImageRunsAsPUID(t *testing.T) {
 	data := t.TempDir() // new and empty, and root's, as Docker makes a missing folder
 	name := start(t, []string{"-e", "PUID=1000", "-e", "PGID=1000", "-v", data + ":/data"})
-	waitLog(t, name, "msg=listening", 10*time.Second)
+	waitLog(t, name, "msg=listening")
 	for _, status := range threads(t, name) {
 		if !strings.Contains(status, "Uid:\t1000\t1000\t1000\t1000") || !strings.Contains(status, "Gid:\t1000\t1000\t1000\t1000") {
 			t.Fatalf("a thread does not run as 1000:\n%s", status)
@@ -139,7 +140,12 @@ func TestImageUsesTheSocketWithoutRoot(t *testing.T) {
 	}
 	name := start(t, []string{"-e", "PUID=1000", "-e", "PGID=1000", "-e", "CSM_CROWDSEC_CONTAINER=crowdsec",
 		"-v", socket + ":/var/run/docker.sock"})
-	waitLog(t, name, "msg=listening", 10*time.Second)
+	waitLog(t, name, "msg=listening")
+	for _, status := range threads(t, name) {
+		if !strings.Contains(status, "Uid:\t1000\t1000\t1000\t1000") {
+			t.Fatalf("a thread is not 1000, so root may have used the socket:\n%s", status)
+		}
+	}
 	select {
 	case path := <-asked:
 		t.Logf("Docker was asked for %s", path)
@@ -162,6 +168,9 @@ func TestDataFolderOfSomeoneElse(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(data); len(entries) != 0 {
 		t.Errorf("%d files were written into someone else's folder", len(entries))
+	}
+	if got := ownerOf(t, data); got != "2000:2000" {
+		t.Errorf("the folder now belongs to %s", got)
 	}
 }
 
@@ -256,7 +265,8 @@ func runToEnd(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-func waitLog(t *testing.T, name, want string, within time.Duration) {
+func waitLog(t *testing.T, name, want string) {
+	const within = 10 * time.Second // the image starts within 10 s
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
