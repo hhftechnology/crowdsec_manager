@@ -42,7 +42,7 @@ test('when the manager does not answer, nothing is lost and it can be tried agai
   renderAt(<SignIn />, { path: '/', person: null })
   await fill('Maya', 'correct horse battery')
   expect(await screen.findByText('The manager did not answer. Check that it is running, then try again.')).toBeTruthy()
-  expect((screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Maya')
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Name' }).value).toBe('Maya')
 })
 
 test('an empty field is named, and nothing is sent', async () => {

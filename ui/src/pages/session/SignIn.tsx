@@ -27,11 +27,23 @@ export function SignIn() {
     setProblem('')
     try {
       const { response } = await api.POST('/session', { body: { name, password } })
-      if (response.status === 401) return setProblem('The name or the password is wrong.')
-      if (response.status === 429) return setProblem(`Too many tries. ${waitFor(Number(response.headers.get('Retry-After')))}`)
-      if (!response.ok) return setProblem(noAnswer)
+      if (response.status === 401) {
+        setProblem('The name or the password is wrong.')
+        return
+      }
+      if (response.status === 429) {
+        setProblem(`Too many tries. ${waitFor(Number(response.headers.get('Retry-After')))}`)
+        return
+      }
+      if (!response.ok) {
+        setProblem(noAnswer)
+        return
+      }
       const me = await api.GET('/me')
-      if (!me.data) return setProblem(noAnswer)
+      if (!me.data) {
+        setProblem(noAnswer)
+        return
+      }
       session.signedIn(me.data)
       go('/all/home')
     } catch {
