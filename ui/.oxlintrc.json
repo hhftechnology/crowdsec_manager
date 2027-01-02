@@ -1,0 +1,15 @@
+{
+  "plugins": ["typescript", "react", "jsx-a11y", "import", "vitest"],
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "options": { "typeAware": true },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/react-in-jsx-scope": "off",
+    "import/no-unassigned-import": "off",
+    "max-lines": ["error", 400]
+  },
+  "ignorePatterns": ["src/components/**", "src/lib/cn.ts", "src/lib/focus.ts", "src/lib/layers.ts", "src/api/schema.ts", "dist/**"]
+}

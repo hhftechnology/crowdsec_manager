@@ -1,0 +1,12 @@
+{
+  "name": "api-types",
+  "private": true,
+  "description": "Apart from the app, because this generator does not accept TypeScript 7 yet. Move it into ui/package.json when it does.",
+  "scripts": {
+    "make": "openapi-typescript ../../api/openapi.yaml -o ../src/api/schema.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}
