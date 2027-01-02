@@ -17,14 +17,14 @@ func TestSlowDownDoubles(t *testing.T) {
 	l := NewLimiter(100)
 	now := t0()
 	for i := range 4 {
-		l.Fail(now, visitor(), "maya")
+		l.failBoth(now, visitor(), "maya")
 		now = now.Add(time.Second)
 		if w := l.Wait(now, visitor(), "maya"); w != 0 {
 			t.Fatalf("after %d failures: wait %v", i+1, w)
 		}
 	}
 	for _, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
-		l.Fail(now, visitor(), "maya")
+		l.failBoth(now, visitor(), "maya")
 		if w := l.Wait(now, visitor(), "maya"); w != want {
 			t.Fatalf("wait %v, want %v", w, want)
 		}
@@ -33,9 +33,9 @@ func TestSlowDownDoubles(t *testing.T) {
 			t.Fatalf("still waiting after %v: %v", want, w)
 		}
 	}
-	// 15 quiet minutes later it starts again from nothing.
-	now = now.Add(15 * time.Minute)
-	l.Fail(now, visitor(), "maya")
+	// 15 quiet minutes after the wait ended, it starts again from nothing.
+	now = now.Add(15*time.Minute + time.Second)
+	l.failBoth(now, visitor(), "maya")
 	if w := l.Wait(now, visitor(), "maya"); w != 0 {
 		t.Fatalf("the past is held against a new try: %v", w)
 	}
@@ -44,7 +44,7 @@ func TestSlowDownDoubles(t *testing.T) {
 func TestSlowDownPerAddressOrName(t *testing.T) {
 	l := NewLimiter(100)
 	for i := range 5 {
-		l.Fail(t0(), visitor(), fmt.Sprintf("name-%d", i)) // one address guesses five names
+		l.failBoth(t0(), visitor(), fmt.Sprintf("name-%d", i)) // one address guesses five names
 	}
 	if w := l.Wait(t0(), visitor(), "anyone"); w != time.Minute {
 		t.Fatalf("the guessing address waits %v", w)
@@ -53,12 +53,12 @@ func TestSlowDownPerAddressOrName(t *testing.T) {
 		t.Fatalf("another address with one of those names waits %v", w)
 	}
 	for _, from := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"} {
-		l.Fail(t0(), netip.MustParseAddr(from), "Ben") // five addresses guess one name
+		l.failBoth(t0(), netip.MustParseAddr(from), "Ben") // five addresses guess one name
 	}
 	if w := l.Wait(t0(), other(), "ben"); w != time.Minute {
 		t.Fatalf("the guessed name, in other letters, waits %v", w)
 	}
-	l.Forget("BEN")
+	l.forget("BEN")
 	if w := l.Wait(t0(), other(), "ben"); w != 0 {
 		t.Fatalf("after a right password the name still waits %v", w)
 	}
@@ -67,7 +67,7 @@ func TestSlowDownPerAddressOrName(t *testing.T) {
 func TestSlowDownCoversANetworkOfIPv6(t *testing.T) {
 	l := NewLimiter(100)
 	for i := range 5 {
-		l.Fail(t0(), netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2::%x", i+1)), fmt.Sprintf("n%d", i))
+		l.failBoth(t0(), netip.MustParseAddr(fmt.Sprintf("2001:db8:1:2::%x", i+1)), fmt.Sprintf("n%d", i))
 	}
 	if w := l.Wait(t0(), netip.MustParseAddr("2001:db8:1:2:ffff::1"), "x"); w != time.Minute {
 		t.Fatalf("a new address in the same /64 waits %v", w)
@@ -86,7 +86,7 @@ func TestSlowDownIsPerVisitor(t *testing.T) {
 		return VisitorAddress(r, proxies())
 	}
 	for i := range 5 {
-		l.Fail(t0(), from("203.0.113.9"), fmt.Sprintf("guess-%d", i))
+		l.failBoth(t0(), from("203.0.113.9"), fmt.Sprintf("guess-%d", i))
 	}
 	if w := l.Wait(t0(), from("203.0.113.9"), "maya"); w == 0 {
 		t.Fatal("the guessing visitor may go on")
@@ -100,7 +100,7 @@ func TestLimiterStaysSmall(t *testing.T) {
 	l := NewLimiter(1000)
 	now := t0()
 	for i := range 100_000 {
-		l.Fail(now, netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), fmt.Sprint(i))
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), fmt.Sprint(i))
 		if i%10_000 == 0 {
 			now = now.Add(time.Minute)
 		}
@@ -111,10 +111,10 @@ func TestLimiterStaysSmall(t *testing.T) {
 	// Records that are over go first.
 	now = now.Add(time.Hour)
 	for i := range 3 {
-		l.Fail(now, visitor(), fmt.Sprint("fresh", i))
+		l.failBoth(now, visitor(), fmt.Sprint("fresh", i))
 	}
-	l.Fail(now, visitor(), "fresh-3")
-	l.Fail(now, visitor(), "fresh-4")
+	l.failBoth(now, visitor(), "fresh-3")
+	l.failBoth(now, visitor(), "fresh-4")
 	if w := l.Wait(now, visitor(), "x"); w != time.Minute {
 		t.Fatalf("a full limiter forgot a live record: wait %v", w)
 	}
@@ -123,7 +123,7 @@ func TestLimiterStaysSmall(t *testing.T) {
 func TestLongNamesAreKeptShort(t *testing.T) {
 	l := NewLimiter(100)
 	long := strings.Repeat("x", 1<<20)
-	l.Fail(t0(), visitor(), long)
+	l.failBoth(t0(), visitor(), long)
 	for k := range l.byName {
 		if len(k) > 32 {
 			t.Fatalf("a name is kept as %d bytes", len(k))
@@ -135,13 +135,13 @@ func TestFullLimiterKeepsWhoWaits(t *testing.T) {
 	l := NewLimiter(50)
 	now := t0()
 	for i := range 49 {
-		l.Fail(now, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}), fmt.Sprint("old", i))
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}), fmt.Sprint("old", i))
 	}
 	for i := range 5 {
-		l.Fail(now, netip.AddrFrom4([4]byte{10, 2, 0, byte(i)}), "owner")
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, 2, 0, byte(i)}), "owner")
 	}
 	for i := range 200 {
-		l.Fail(now, netip.AddrFrom4([4]byte{10, 3, byte(i >> 8), byte(i)}), fmt.Sprint("flood", i))
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, 3, byte(i >> 8), byte(i)}), fmt.Sprint("flood", i))
 	}
 	if w := l.Wait(now, other(), "owner"); w == 0 {
 		t.Fatal("a flood of names pushed out a name that waits")
@@ -169,4 +169,38 @@ func TestOneTryAtATime(t *testing.T) {
 		t.Fatalf("after the first try ended: %v", w)
 	}
 	again(tryOK)
+}
+
+func TestFullOfWaitsDropsTheOneThatEndsFirst(t *testing.T) {
+	l := NewLimiter(10)
+	now := t0()
+	for i := range 5 { // the owner's name waits 2 minutes
+		l.failBoth(now, netip.AddrFrom4([4]byte{10, 9, 0, byte(i)}), "owner")
+	}
+	l.failBoth(now.Add(time.Second), netip.AddrFrom4([4]byte{10, 9, 0, 9}), "owner")
+	for i := range 30 { // names that wait 1 minute
+		for j := range 5 {
+			l.failBoth(now.Add(2*time.Second), netip.AddrFrom4([4]byte{10, 8, byte(i), byte(j)}), fmt.Sprint("filler", i))
+		}
+	}
+	if w := l.Wait(now.Add(2*time.Second), other(), "owner"); w == 0 {
+		t.Fatal("the longest wait was dropped for shorter ones")
+	}
+}
+
+func TestTheLongestWaitStays(t *testing.T) {
+	l := NewLimiter(10)
+	now := t0()
+	for range 5 {
+		l.failBoth(now, visitor(), "maya")
+	}
+	for range 5 {
+		now = now.Add(l.Wait(now, visitor(), "maya"))
+		l.failBoth(now, visitor(), "maya")
+	}
+	now = now.Add(l.Wait(now, visitor(), "maya") + time.Second)
+	l.failBoth(now, visitor(), "maya")
+	if w := l.Wait(now, visitor(), "maya"); w != 15*time.Minute {
+		t.Fatalf("a failure right after the longest wait waits %v", w)
+	}
 }

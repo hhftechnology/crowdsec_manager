@@ -499,3 +499,22 @@ func TestSmallThingsOfSigningIn(t *testing.T) {
 		t.Fatalf("a long password: %v", err)
 	}
 }
+
+func TestLongNamesDontPushOutWhoWaits(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	s := newService(t, db)
+	s.limit = NewLimiter(50)
+	withPerson(t, db, "admin", Admin)
+	for range 5 {
+		_, _ = s.SignIn(t.Context(), visitor(), "admin", "a wrong password")
+	}
+	for i := range 2000 {
+		from := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, byte(i >> 8), byte(i), 15: 1})
+		for range 5 { // each one waits, as the name that should be kept does
+			_, _ = s.SignIn(t.Context(), from, strings.Repeat("x", 100)+fmt.Sprint(i), "a wrong password")
+		}
+	}
+	if _, err := s.SignIn(t.Context(), other(), "admin", goodPassword); err == nil {
+		t.Fatal("the right password got in during the wait, after a flood of long names")
+	}
+}

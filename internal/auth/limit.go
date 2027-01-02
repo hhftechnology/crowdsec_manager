@@ -93,17 +93,24 @@ func (l *Limiter) wait(now time.Time, address netip.Addr, name string) time.Dura
 	return wait
 }
 
-// Fail notes a failed sign-in.
-func (l *Limiter) Fail(now time.Time, address netip.Addr, name string) {
+// failAddress notes a failed try against the address alone.
+func (l *Limiter) failAddress(now time.Time, address netip.Addr) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fail(now, &l.byAddress, addressKey(address))
+}
+
+// failBoth notes a failed try without Begin, for the tests.
+func (l *Limiter) failBoth(now time.Time, address netip.Addr, name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.fail(now, &l.byAddress, addressKey(address))
 	l.fail(now, &l.byName, nameKey(name))
 }
 
-// Forget drops what is held against a name, after its right password. The address keeps its
+// forget drops what is held against a name, after its right password. The address keeps its
 // record: someone guessing from it could otherwise clear it with an account of their own.
-func (l *Limiter) Forget(name string) {
+func (l *Limiter) forget(name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.byName, nameKey(name))
@@ -136,13 +143,20 @@ func (l *Limiter) fail(now time.Time, in *map[string]*record, key string) {
 	}
 }
 
-// over tells whether nothing is held any more.
+// over tells whether nothing is held any more: a whole window passed since the last failure and
+// since the end of the last wait. Counted from the failure alone, the longest wait would end as the
+// record is forgotten, and five quick guesses would be free again.
 func (r *record) over(now time.Time) bool {
-	return !r.busy && !r.until.After(now) && (len(r.fails) == 0 || now.Sub(r.fails[len(r.fails)-1]) > window)
+	last := r.until
+	if len(r.fails) > 0 && r.fails[len(r.fails)-1].After(last) {
+		last = r.fails[len(r.fails)-1]
+	}
+	return !r.busy && !r.until.After(now) && now.Sub(last) > window
 }
 
 // makeRoom keeps a map below its size. What is over goes first, looked for at most once a minute per
-// map; then records that don't make anyone wait; those that do only when nothing else is left.
+// map; then records that don't make anyone wait; then the wait that ends first. When every record is
+// being checked, the map grows by one for a moment.
 func (l *Limiter) makeRoom(now time.Time, in *map[string]*record) {
 	m := *in
 	if len(m) < l.most {
@@ -156,20 +170,34 @@ func (l *Limiter) makeRoom(now time.Time, in *map[string]*record) {
 			}
 		}
 	}
-	for _, spare := range []func(*record) bool{
-		func(r *record) bool { return !r.busy && !r.until.After(now) },
-		func(r *record) bool { return !r.busy },
-		func(*record) bool { return true },
-	} {
-		for k, r := range m {
-			if len(m) < l.most {
-				return
-			}
-			if spare(r) {
-				delete(m, k)
-			}
+	for k, r := range m {
+		if len(m) < l.most {
+			return
+		}
+		if !r.busy && !r.until.After(now) {
+			delete(m, k)
 		}
 	}
+	for len(m) >= l.most {
+		k, ok := soonest(m)
+		if !ok {
+			return
+		}
+		delete(m, k)
+	}
+}
+
+// soonest returns the record whose wait ends first, of those not being checked. Only a flood of
+// failures that each cost a hash can fill the map with waits.
+func soonest(m map[string]*record) (string, bool) {
+	var key string
+	var first *record
+	for k, r := range m {
+		if !r.busy && (first == nil || r.until.Before(first.until)) {
+			key, first = k, r
+		}
+	}
+	return key, first != nil
 }
 
 // addressKey groups IPv6 by its /64: one home or one server gets a whole /64.
