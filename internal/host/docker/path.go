@@ -62,8 +62,8 @@ func outside(p string) error {
 }
 
 // follow finds out where a path leads. When only the last name is missing, the error wraps
-// host.ErrNotFound and the place is where a new file belongs. When
-// more is missing, the place has no path.
+// host.ErrNotFound and the place is where a new file belongs. When more is missing,
+// the place has no path.
 func (c *Client) follow(ctx context.Context, b found, p string) (place, error) {
 	to, err := c.walk(ctx, b, p)
 	if to.path != "" && !c.inside(to.path, false) {

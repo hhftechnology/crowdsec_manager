@@ -23,7 +23,7 @@ import (
 
 // tools are the commands of hosttest. A policy file can't allow them, so this one is made here.
 func tools() []string {
-	return []string{"cat", "chmod", "chown", "dd", "grep", "head", "ln", "ls", "mkdir", "printf", "stat", "tail", "test", "true", "sh"}
+	return []string{"cat", "chmod", "chown", "dd", "grep", "head", "ln", "ls", "mkdir", "mkfifo", "printf", "stat", "tail", "test", "true", "sh"}
 }
 
 func machine(t *testing.T) *local.Host {
