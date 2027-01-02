@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,13 +27,36 @@ func TestTags(t *testing.T) {
 		{"a name that is no Go tag", []string{"internal/proxy/bad-name/x.go"}, "proxies"},
 		{"the job", []string{".github/workflows/check.yml"}, "proxies"},
 		{"the target", []string{"checks.mk"}, "proxies"},
-		{"not a container test", []string{"test/containers/crowdsec_test.go", "test/containers/proxy_notes.md"}, ""},
+		{"another container test", []string{"test/containers/crowdsec_test.go"}, "proxies"},
+		{"a helper of the container tests", []string{"test/containers/helpers_test.go"}, "proxies"},
+		{"a proxy test whose name is no Go tag", []string{"test/containers/proxy_npm_plus_test.go"}, "proxies"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := tags(c.changed); got != c.want {
 				t.Fatalf("tags(%v) = %q, want %q", c.changed, got, c.want)
 			}
 		})
+	}
+}
+
+// A changed module must have a container test, or the job would say it tested
+// a proxy and run none.
+func TestModuleWithoutContainerTest(t *testing.T) {
+	has := func(names ...string) func(string) bool {
+		return func(n string) bool { return slices.Contains(names, n) }
+	}
+	if err := missing("proxy_caddy,proxy_traefik", has("caddy", "traefik")); err != nil {
+		t.Fatal(err)
+	}
+	if err := missing("proxies", has()); err != nil {
+		t.Fatalf("all of them need no one file: %v", err)
+	}
+	if err := missing("", has()); err != nil {
+		t.Fatal(err)
+	}
+	err := missing("proxy_caddy,proxy_traefik", has("caddy"))
+	if err == nil || !strings.Contains(err.Error(), "test/containers/proxy_traefik_test.go") {
+		t.Fatalf("missing = %v, want the Traefik test named", err)
 	}
 }
 
