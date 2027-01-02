@@ -70,7 +70,7 @@ func TestEveryRouteOverTheNetwork(t *testing.T) {
 	c := s.Client()
 	for _, op := range described(t) {
 		need := roleNames[op.role]
-		path := strings.NewReplacer("{site}", "harbor", "{list}", "family").Replace(op.path)
+		path := strings.NewReplacer("{site}", "harbor", "{list}", "family", "{id}", "1").Replace(op.path)
 		t.Run(op.id, func(t *testing.T) {
 			for _, role := range []string{"", "viewer", "operator", "admin"} {
 				var body io.Reader
