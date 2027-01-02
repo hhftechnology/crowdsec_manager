@@ -13,3 +13,5 @@ allowlists.json            cscli allowlists list -o json
 allowlist-listed.txt       cscli allowlists add -- family 192.0.2.0/29
 allowlist-exists.txt       cscli allowlists create --description=x -- family (stderr)
 allowlist-missing.txt      cscli allowlists add -- nobody 192.0.2.1 (stderr)
+bouncers.json              cscli bouncers list -o json
+bouncers-none.json         cscli bouncers list -o json

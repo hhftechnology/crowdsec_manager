@@ -79,7 +79,7 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	logs := make(records, 100)
 	done := make(chan int, 1)
-	environ := []string{"CSM_ADDR=127.0.0.1:0", "INCLUDE_PANGOLIN=true", "NATS_URL=nats://x", "GERBIL_CONTAINER_NAME="}
+	environ := []string{"CSM_ADDR=127.0.0.1:0", "CSM_DATA=" + t.TempDir(), "INCLUDE_PANGOLIN=true", "NATS_URL=nats://x", "GERBIL_CONTAINER_NAME="}
 	go func() { done <- run(ctx, []string{"serve"}, environ, io.Discard, logs) }()
 
 	var seen []string
@@ -134,11 +134,12 @@ func TestServeFails(t *testing.T) {
 	tests := []struct{ name, setting, want string }{
 		{"port in use", "CSM_ADDR=" + taken.Addr().String(), "listen on " + taken.Addr().String()},
 		{"bad settings", "CSM_ADDR=nonsense", "CSM_ADDR"},
+		{"bad container", "CSM_CROWDSEC_CONTAINER=/", "CSM_CROWDSEC_CONTAINER"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), []string{"serve"}, []string{tt.setting}, &stdout, &stderr)
+			code := run(context.Background(), []string{"serve"}, []string{tt.setting, "CSM_DATA=" + t.TempDir()}, &stdout, &stderr)
 			if code != 1 || !strings.Contains(stderr.String(), tt.want) {
 				t.Fatalf("code = %d, stderr %q", code, stderr.String())
 			}

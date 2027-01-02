@@ -1,0 +1,15 @@
+[
+  {
+    "created_at": "2027-01-01T21:27:40.648317085Z",
+    "updated_at": "2027-01-01T21:27:47.408007589Z",
+    "name": "manager",
+    "revoked": false,
+    "ip_address": "127.0.0.1",
+    "type": "curl",
+    "version": "8.5.0",
+    "last_pull": "2027-01-01T21:27:47.407027174Z",
+    "auth_type": "api-key",
+    "os": "?",
+    "auto_created": false
+  }
+]
