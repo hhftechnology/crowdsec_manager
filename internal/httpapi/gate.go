@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,6 +36,12 @@ const roleNone Role = -1
 //nolint:gochecknoglobals // a fixed table
 var roleNames = map[string]Role{"none": roleNone, "viewer": Viewer, "operator": Operator, "admin": Admin}
 
+// openOperations are the only ones that may answer before sign-in. A description that opens any other
+// one is refused, so that one changed word can't open a route to everyone.
+//
+//nolint:gochecknoglobals // a fixed table
+var openOperations = map[string]bool{"setUp": true, "signIn": true}
+
 // Person is who is asking.
 type Person struct {
 	ID   int64
@@ -47,7 +55,8 @@ type Who func(*http.Request) (Person, bool)
 // Prefix is where the API is served.
 const Prefix = "/api/v1"
 
-// sessionCookie is the browser's sign-in, as the description names it.
+// sessionCookie is the browser's sign-in, as the description names it. A request that carries it must
+// come from our own page when it changes something.
 const sessionCookie = "csm_session"
 
 // maxBody is the most a request may send.
@@ -59,11 +68,17 @@ func New(s v1.StrictServerInterface, who Who, log *slog.Logger) (http.Handler, e
 	return newWith(api.Description, s, who, log)
 }
 
-func newWith(description []byte, s v1.StrictServerInterface, who Who, log *slog.Logger) (http.Handler, error) {
+func newWith(description []byte, s v1.StrictServerInterface, who Who, log *slog.Logger) (_ http.Handler, err error) {
 	ops, err := operations(description)
 	if err != nil {
 		return nil, err
 	}
+	// ServeMux panics on two paths that it can't tell apart, or on one it can't read.
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("the API description has a path that can't be served: %v", p)
+		}
+	}()
 	inner := http.NewServeMux()
 	v1.HandlerWithOptions(v1.NewStrictHandlerWithOptions(s, nil, v1.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
@@ -75,8 +90,8 @@ func newWith(description []byte, s v1.StrictServerInterface, who Who, log *slog.
 	for _, op := range ops {
 		outer.Handle(op.method+" "+Prefix+op.path, g.allow(op.role))
 	}
-	outer.HandleFunc("/", g.unknown)
-	return outer, nil
+	outer.HandleFunc(Prefix+"/", g.unknown)
+	return guard(outer), nil
 }
 
 type operation struct {
@@ -111,11 +126,14 @@ func operations(description []byte) ([]operation, error) {
 				return nil, fmt.Errorf("read %s %s in the API description: %w", method, path, err)
 			}
 			role, ok := roleNames[op.Role]
+			name := fmt.Sprintf("%s (%s %s)", op.ID, strings.ToUpper(method), path)
 			switch {
 			case op.Role == "":
-				return nil, fmt.Errorf("the operation %s has no x-role in the API description", op.ID)
+				return nil, fmt.Errorf("the operation %s has no x-role in the API description", name)
 			case !ok:
-				return nil, fmt.Errorf("the operation %s has the x-role %q in the API description; it must be none, viewer, operator or admin", op.ID, op.Role)
+				return nil, fmt.Errorf("the operation %s has the x-role %q in the API description; it must be none, viewer, operator or admin", name, op.Role)
+			case role == roleNone && !openOperations[op.ID]:
+				return nil, fmt.Errorf("the operation %s may not answer before sign-in; only setUp and signIn may", name)
 			}
 			ops = append(ops, operation{method: strings.ToUpper(method), path: path, id: op.ID, role: role})
 		}
@@ -135,12 +153,6 @@ type gate struct {
 // reads the request.
 func (g gate) allow(need Role) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A page of another site can make the browser send our cookie, but not our Origin. Checked
-		// before Who, so that such a request does not even keep a session alive.
-		if changes(r.Method) && hasCookie(r) && !sameOrigin(r) {
-			write(w, http.StatusForbidden, wrongOrigin)
-			return
-		}
 		if need != roleNone {
 			p, ok := g.who(r)
 			if !ok {
@@ -167,27 +179,77 @@ func (g gate) unknown(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusNotFound, noSuchRoute)
 }
 
+// guard runs before any route is chosen, for every request: it refuses a change that a page of another
+// site made the browser send, and marks every answer as not to be kept or guessed at.
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if !changes(r.Method) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Before Who, so that such a request does not even keep a session alive.
+		if !fromOurPage(r) {
+			write(w, http.StatusForbidden, wrongOrigin)
+			return
+		}
+		// A form of another page can send text/plain without asking first. JSON needs our own page.
+		if r.ContentLength != 0 && !isJSON(r.Header.Get("Content-Type")) {
+			write(w, http.StatusUnsupportedMediaType, notJSON)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func changes(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 }
 
-func hasCookie(r *http.Request) bool {
-	_, err := r.Cookie(sessionCookie)
-	return err == nil
+// fromOurPage reports whether a change may go on. A browser says where a request comes from: in
+// Sec-Fetch-Site, which also tells http from https, and otherwise in Origin. A program says neither, and
+// may go on only without the browser's cookie.
+func fromOurPage(r *http.Request) bool {
+	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 0 {
+		return len(site) == 1 && site[0] == "same-origin"
+	}
+	origins := r.Header.Values("Origin")
+	switch len(origins) {
+	case 0:
+		_, err := r.Cookie(sessionCookie)
+		return err != nil
+	case 1:
+		return sameHost(origins[0], r.Host)
+	}
+	return false
 }
 
-// sameOrigin reports whether the request says it comes from a page at the address it was sent to.
-func sameOrigin(r *http.Request) bool {
-	o, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || o.Host == "" || (o.Scheme != "http" && o.Scheme != "https") || o.Path != "" {
+// sameHost reports whether origin is a page at host, the address the request was sent to.
+func sameHost(origin, host string) bool {
+	o, err := url.Parse(origin)
+	if err != nil || (o.Scheme != "http" && o.Scheme != "https") || o.Host == "" || o.User != nil ||
+		o.Opaque != "" || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" {
 		return false // missing, "null", or not an origin at all
 	}
-	host := o.Host
-	if o.Port() == "" && strings.Contains(r.Host, ":") {
-		// The browser leaves out the port its scheme takes by itself; the Host header may name it.
-		host += map[string]string{"http": ":80", "https": ":443"}[o.Scheme]
+	// The browser leaves out the port its scheme takes by itself; the Host header may name it.
+	port := map[string]string{"http": "80", "https": "443"}[o.Scheme]
+	oh, op := splitHost(o.Host, port)
+	hh, hp := splitHost(host, port)
+	return oh != "" && strings.EqualFold(oh, hh) && op == hp
+}
+
+// splitHost splits "example.com:8080", "[2001:db8::1]" or "example.com" into host and port.
+func splitHost(s, port string) (string, string) {
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return h, p
 	}
-	return strings.EqualFold(host, r.Host)
+	return strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"), port
+}
+
+func isJSON(contentType string) bool {
+	t, _, err := mime.ParseMediaType(contentType)
+	return err == nil && t == "application/json"
 }
 
 type personKey struct{}

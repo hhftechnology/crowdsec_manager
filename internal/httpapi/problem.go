@@ -46,14 +46,15 @@ func failBecause(status int, p Problem, cause error) error {
 //
 //nolint:gochecknoglobals // fixed texts, never changed
 var (
-	signIn       = Problem{Code: "sign_in", Message: "Sign in to continue."}
+	signIn       = Problem{Code: "sign_in", Message: "Sign in to continue.", Fix: "Sign in, or send a token of yours."}
 	wrongRole    = Problem{Code: "role", Message: "Your role cannot do this.", Fix: "Ask an admin."}
 	wrongOrigin  = Problem{Code: "wrong_origin", Message: "This request came from another site.", Fix: "Open CrowdSec Manager at its own address and try again there."}
-	noSuchRoute  = Problem{Code: "no_such_route", Message: "This address does not exist."}
+	noSuchRoute  = Problem{Code: "no_such_route", Message: "This address does not exist.", Fix: "The API description lists the addresses."}
 	unreadable   = Problem{Code: "body", Message: "The request could not be read.", Fix: "Send JSON as the API describes it."}
-	tooLarge     = Problem{Code: "too_large", Message: "The request is larger than 1 MB."}
+	tooLarge     = Problem{Code: "too_large", Message: "The request is larger than 1 MB.", Fix: "Send less at a time."}
+	notJSON      = Problem{Code: "not_json", Message: "The request is not JSON.", Fix: "Send it with Content-Type: application/json."}
 	crowdsecFail = Problem{Code: "crowdsec_failed", Message: "CrowdSec did not accept this.", Fix: "Open Health to see why."}
-	notBuilt     = Problem{Code: "not_built", Message: "This part of CrowdSec Manager is not built yet."}
+	notBuilt     = Problem{Code: "not_built", Message: "This part of CrowdSec Manager is not built yet.", Fix: "A later version has it."}
 )
 
 // badRequest answers what the generated code could not read: a value in the address or a header,
@@ -110,7 +111,6 @@ func answerError(log *slog.Logger) func(http.ResponseWriter, *http.Request, erro
 
 func write(w http.ResponseWriter, status int, p Problem) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(p) // the caller has gone away; nothing left to tell it
 }
